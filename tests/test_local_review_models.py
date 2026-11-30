@@ -432,6 +432,7 @@ def test_build_pending_review_payload_includes_model_and_vendor() -> None:
     )
     assert "*<br>\n*SI Model & Vendor:" in payload.body
     assert (
+        "*SI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)*<br>\n"
         "*Pending code review (1 inline diff comment(s), 0 file/out-of-diff finding(s)).*"
         in payload.body
     )
@@ -498,7 +499,7 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
         executive_summary="# Ignored Heading\n- First bullet\n* Second bullet\n",
     )
     assert p_name.body is not None
-    assert "*SI Model & Vendor: Gemini*\n" in p_name.body
+    assert "*SI Model & Vendor: Gemini*<br>\n*Pending code review" in p_name.body
     assert "- First bullet\n- Second bullet" in p_name.body
 
     # model_vendor only
@@ -508,7 +509,10 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
         model_vendor="Google DeepMind",
     )
     assert p_vendor.body is not None
-    assert "*SI Model & Vendor: Google DeepMind*\n" in p_vendor.body
+    assert (
+        "*SI Model & Vendor: Google DeepMind*<br>\n*Pending code review"
+        in p_vendor.body
+    )
 
     # thinking_effort only
     p_effort = build_pending_review_payload(
@@ -517,7 +521,10 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
         thinking_effort="High",
     )
     assert p_effort.body is not None
-    assert "*SI Model & Vendor: Thinking Effort: High*\n" in p_effort.body
+    assert (
+        "*SI Model & Vendor: Thinking Effort: High*<br>\n*Pending code review"
+        in p_effort.body
+    )
 
 
 def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:

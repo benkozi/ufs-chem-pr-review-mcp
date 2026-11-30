@@ -693,14 +693,15 @@ def build_pending_review_payload(
         f"*Machine-generated comments by "
         f"[ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ {commit_ref}*"
     )
-    header_block = (
-        f"{provenance_line}<br>\n{model_line}" if model_line else provenance_line
-    )
     pending_line = (
         f"*Pending code review ({len(inline_comments)} inline diff comment(s), "
         f"{len(out_of_diff_notes)} file/out-of-diff finding(s)).*"
     )
-    summary_parts = [f"{header_block}\n\n{pending_line}"]
+    header_lines = [provenance_line]
+    if model_line:
+        header_lines.append(model_line)
+    header_lines.append(pending_line)
+    summary_parts = ["<br>\n".join(header_lines)]
     clean_overview = _normalize_overview(overview)
     exec_bullets = _normalize_executive_summary_bullets(
         executive_summary, max_bullets=5
