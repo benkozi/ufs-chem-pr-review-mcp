@@ -701,7 +701,7 @@ def build_pending_review_payload(
     if model_line:
         header_lines.append(model_line)
     header_lines.append(pending_line)
-    summary_parts = ["<br>\n".join(header_lines)]
+    summary_parts = ["\n".join(header_lines)]
     clean_overview = _normalize_overview(overview)
     exec_bullets = _normalize_executive_summary_bullets(
         executive_summary, max_bullets=5

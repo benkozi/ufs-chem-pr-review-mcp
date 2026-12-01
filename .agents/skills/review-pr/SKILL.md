@@ -339,8 +339,8 @@ Immediately after generating the review report, the agent automatically persists
    - **Writes `<target_output_dir>/review_payload.json` and `<target_output_dir>/review_payload_body.md`**: Serializes a `GitHubReviewPayload` (inline comments only, omitting `"body"`) in the same directory as `review_file_path`, and writes the review summary body (provenance header + AI model/vendor/thinking-effort attribution + `### Executive Summary` with `#### Overview` prose paragraph and max 5 bullets + explicit collapsible `### Updated Submodule CI Status` `<details>` section + out-of-diff findings) to `review_payload_body.md` for copy-pasting into the GitHub review comment box on submission.
    - **Machine-Generated Provenance, SI Model/Thinking Effort, Executive Summary & Submodule CI Notice**: The top of `review_payload_body.md` MUST contain the provenance comment header, the AI model + vendor + thinking effort used for the review, the Executive Summary (`#### Overview` as a **non-bullet prose paragraph** of at most 5 sentences, followed by **at most 5 bullets**), and an explicit collapsible `### Updated Submodule CI Status` `<details>` section (always included; states `No submodules present or updated.` when none are present or updated):
      ```markdown
-     *Machine-generated comments by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ [<short_hash>](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/<current hash of the mcp server>)*<br>
-     *SI Model & Vendor: <vendor> / <model_name> (Thinking Effort: <thinking_effort>)*<br>
+     *Machine-generated comments by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ [<short_hash>](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/<current hash of the mcp server>)*
+     *SI Model & Vendor: <vendor> / <model_name> (Thinking Effort: <thinking_effort>)*
      *Pending code review (<N> inline diff comment(s), <M> file/out-of-diff finding(s)).*
 
      ### Executive Summary
