@@ -297,7 +297,7 @@ For every finding:
 1. Write the complete, formatted report directly to the target file path using `write_to_file` / `write_file`.
 2. Present a concise confirmation response to the user:
    - Executive verdict (APPROVE / REQUEST CHANGES / COMMENT).
-   - Ready-to-post review body markdown block (matching `review_payload_body.md`: provenance line, `SI Model & Vendor: <vendor> / <model_name> (Thinking Effort: <thinking_effort>)`, `### Executive Summary` opening with a `#### Overview` **prose paragraph (never a bullet)** of **at most 5 sentences** summarizing what the PR does and highlighting its strengths before the verdict, followed by **at most 5 bullets** for the verdict/findings/CI summary, and an explicit collapsible `### Updated Submodule CI Status` section — showing the recursive submodule CI table when submodules are updated, or `No submodules present or updated.` otherwise).
+   - Ready-to-post review body markdown block (matching `review_payload_body.md`: provenance line, `SI Model & Vendor: <vendor> / <model_name> (Thinking Effort: <thinking_effort>)`, collapsible `Overview` `<details>` section opening with a **prose paragraph (never a bullet)** of **at most 5 sentences** summarizing what the PR does and highlighting its strengths before the verdict, followed by **at most 5 bullets** for the verdict/findings/CI summary, an explicit collapsible `Updated Submodule CI Status` `<details>` section — showing the recursive submodule CI table when submodules are updated, or `No submodules present or updated.` otherwise — and an explicit collapsible `File-Level & Out-of-Diff Findings` `<details>` section).
    - CI check status, updated submodule CI status summary (if any), & false-confidence analysis (why checks passed despite issues).
    - Validity breakdown of existing peer comments (valid, invalid, resolved).
    - Status of pending review drafts (incorporated items).
@@ -332,20 +332,20 @@ Immediately after generating the review report, the agent automatically persists
        "submodule_ci_report": "<optional compact markdown table of recursively checked updated submodule CI statuses; auto-extracted from Section 3 '### Updated Submodule CI Status' if omitted>"
      }
      ```
-     *(Always provide `"diff_text"` from the Phase 2 evaluate_pr response or allow the tool to auto-fetch it so findings falling outside PR diff hunks are automatically folded into top-level review body notes, strictly preventing GitHub HTTP 422 `Line could not be resolved` errors on `gh api POST`. Always supply `"model_vendor"`, `"model_name"`, `"thinking_effort"` (e.g., `"Low"`, `"Medium"`, `"High"`), `"overview"` (a standalone prose paragraph — **never a bullet** — rendered under `#### Overview`, auto-extracted from Section 1 `### Overview` if omitted), and `"executive_summary"` (**max 5 bullets** for verdict, findings, and CI — do NOT put the Overview inside `executive_summary`) so `review_payload_body.md` contains the complete top-level review summary message ready to paste into GitHub. Whenever the PR updates submodule hashes, ensure Section 3 includes `### Updated Submodule CI Status` (or pass `"submodule_ci_report"` directly) so it is automatically included in `review_payload_body.md`.)*
+     *(Always provide `"diff_text"` from the Phase 2 evaluate_pr response or allow the tool to auto-fetch it so findings falling outside PR diff hunks are automatically folded into top-level review body notes, strictly preventing GitHub HTTP 422 `Line could not be resolved` errors on `gh api POST`. Always supply `"model_vendor"`, `"model_name"`, `"thinking_effort"` (e.g., `"Low"`, `"Medium"`, `"High"`), `"overview"` (a standalone prose paragraph — **never a bullet** — rendered at the top of the collapsible `Overview` `<details>` block, auto-extracted from Section 1 `### Overview` if omitted), and `"executive_summary"` (**max 5 bullets** for verdict, findings, and CI — do NOT put the Overview inside `executive_summary`) so `review_payload_body.md` contains the complete top-level review summary message ready to paste into GitHub. Whenever the PR updates submodule hashes, ensure Section 3 includes `### Updated Submodule CI Status` (or pass `"submodule_ci_report"` directly) so it is automatically included in `review_payload_body.md`.)*
 2. **Under the Hood Execution**:
    - The MCP tool parses all P0, P1, P2, and P3 findings, line ranges (`start_line` and `line` from `Recommended Post Location` / `Location`), and ````suggestion```` blocks directly from the report file.
    - Computes deterministic synthetic node IDs (`local-review:<repo>#<pr>:<path>:<line>:<hash>`) and upserts the findings into `data/ufs_chem_reviews.sqlite3` (immediately indexed into `comments_fts` via the `comments_ai` FTS5 trigger).
-   - **Writes `<target_output_dir>/review_payload.json` and `<target_output_dir>/review_payload_body.md`**: Serializes a `GitHubReviewPayload` (inline comments only, omitting `"body"`) in the same directory as `review_file_path`, and writes the review summary body (provenance header + AI model/vendor/thinking-effort attribution + `### Executive Summary` with `#### Overview` prose paragraph and max 5 bullets + explicit collapsible `### Updated Submodule CI Status` `<details>` section + out-of-diff findings) to `review_payload_body.md` for copy-pasting into the GitHub review comment box on submission.
-   - **Machine-Generated Provenance, SI Model/Thinking Effort, Executive Summary & Submodule CI Notice**: The top of `review_payload_body.md` MUST contain the provenance comment header, the AI model + vendor + thinking effort used for the review, the Executive Summary (`#### Overview` as a **non-bullet prose paragraph** of at most 5 sentences, followed by **at most 5 bullets**), and an explicit collapsible `### Updated Submodule CI Status` `<details>` section (always included; states `No submodules present or updated.` when none are present or updated):
+   - **Writes `<target_output_dir>/review_payload.json` and `<target_output_dir>/review_payload_body.md`**: Serializes a `GitHubReviewPayload` (inline comments only, omitting `"body"`) in the same directory as `review_file_path`, and writes the review summary body (provenance header + AI model/vendor/thinking-effort attribution + collapsible `Overview` `<details>` section with prose paragraph and max 5 bullets + explicit collapsible `Updated Submodule CI Status` `<details>` section + collapsible `File-Level & Out-of-Diff Findings` `<details>` section) to `review_payload_body.md` for copy-pasting into the GitHub review comment box on submission.
+   - **Machine-Generated Provenance, SI Model/Thinking Effort, Overview & Submodule CI Notice**: The top of `review_payload_body.md` MUST contain the provenance comment header, the AI model + vendor + thinking effort used for the review, the collapsible `Overview` `<details>` section (opening with a **non-bullet prose paragraph** of at most 5 sentences, followed by **at most 5 bullets**), and an explicit collapsible `Updated Submodule CI Status` `<details>` section (always included; states `No submodules present or updated.` when none are present or updated):
      ```markdown
      *Machine-generated comments by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ [<short_hash>](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/<current hash of the mcp server>)*
      *SI Model & Vendor: <vendor> / <model_name> (Thinking Effort: <thinking_effort>)*
      *Pending code review (<N> inline diff comment(s), <M> file/out-of-diff finding(s)).*
 
-     ### Executive Summary
+     <details>
+     <summary><b>Overview</b></summary>
 
-     #### Overview
      <Standalone prose paragraph (not a bullet), max 5 sentences, summarizing what the PR accomplishes and highlighting its strengths.>
 
      - **Verdict**: <Bullet 1>
@@ -354,10 +354,10 @@ Immediately after generating the review report, the agent automatically persists
      - <Bullet 4>
      - <Bullet 5>
 
-     ### Updated Submodule CI Status
+     </details>
 
      <details>
-     <summary><b>Submodule CI Status Report</b></summary>
+     <summary><b>Updated Submodule CI Status</b></summary>
 
      | Submodule (Depth) | Repo | Hash Update | CI Running? | CI Status Summary |
      | :--- | :--- | :--- | :--- | :--- |
@@ -366,8 +366,8 @@ Immediately after generating the review report, the agent automatically persists
 
      </details>
      ```
-     *(When the PR does not contain or update any submodule hashes, always include the collapsible block with `<summary><b>Submodule CI Status Report</b> (No submodules present or updated)</summary>` and body `No submodules present or updated.` Similarly, always include `### File-Level & Out-of-Diff Findings` — when there are none, include `<details><summary><b>File-Level &amp; Out-of-Diff Findings</b> (No file-level or out-of-diff findings)</summary>` with body `No file-level or out-of-diff findings.`)*
-     (where `<current hash of the mcp server>` is dynamically resolved from `git rev-parse HEAD` of the MCP repository, `<vendor> / <model_name> (Thinking Effort: <thinking_effort>)` identifies the human-readable AI vendor, model, and thinking effort level used for the review, and `### Executive Summary` contains at most 5 concise bullets summarizing the review).
+     *(When the PR does not contain or update any submodule hashes, always include the collapsible block with `<summary><b>Updated Submodule CI Status</b> (No submodules present or updated)</summary>` and body `No submodules present or updated.` Similarly, always include a collapsible `<details>` block for `File-Level &amp; Out-of-Diff Findings` — when there are none, use `<summary><b>File-Level &amp; Out-of-Diff Findings</b> (No file-level or out-of-diff findings)</summary>` with body `No file-level or out-of-diff findings.`)*
+     (where `<current hash of the mcp server>` is dynamically resolved from `git rev-parse HEAD` of the MCP repository, `<vendor> / <model_name> (Thinking Effort: <thinking_effort>)` identifies the human-readable AI vendor, model, and thinking effort level used for the review, and the collapsible `Overview` `<details>` block contains an opening prose paragraph and at most 5 concise bullets summarizing the review).
    - **Pending-Only Safety Guarantee**: `GitHubReviewPayload` strictly omits (and forbids) the `"event"` field. Because GitHub's `POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews` API sets a review to `PENDING` whenever `"event"` is omitted, `review_payload.json` can **only ever create a private `PENDING` draft review** on GitHub—it can never publicly submit `COMMENT`, `REQUEST_CHANGES`, or `APPROVE`.
 3. **Posting the Pending Review to GitHub via `gh api`**:
    - **Where `review_payload.json` is written**: Always written to `<parent_dir_of_review_md>/review_payload.json` (and returned in `RecordReviewCommentsResponse.review_payload_path`).

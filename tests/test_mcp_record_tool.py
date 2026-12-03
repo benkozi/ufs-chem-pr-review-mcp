@@ -266,7 +266,11 @@ Testing out-of-hunk.
     body_path = tmp_path / "review_payload_body.md"
     assert data["review_body_path"] == str(body_path.resolve())
     body_md = body_path.read_text(encoding="utf-8")
-    assert "### File-Level & Out-of-Diff Findings" in body_md
+    assert (
+        "<details>\n<summary><b>File-Level &amp; Out-of-Diff Findings</b></summary>"
+        in body_md
+    )
+    assert "### File-Level & Out-of-Diff Findings" not in body_md
     assert "<details>" in body_md
     assert (
         "<summary><b>[P2 - Moderate] Out-of-Hunk Finding</b> (<code>src/core.cpp:250</code>)</summary>"
@@ -424,12 +428,16 @@ This PR hardens the core module with clear boundaries and solid tests.
         "SI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)"
         in body_md
     )
-    assert "### Executive Summary" in body_md
     assert (
-        "#### Overview\n"
-        "This PR hardens the core module with clear boundaries and solid tests."
+        "<details>\n"
+        "<summary><b>Overview</b></summary>\n\n"
+        "This PR hardens the core module with clear boundaries and solid tests.\n\n"
+        "- **Verdict**: REQUEST CHANGES\n\n"
+        "</details>"
     ) in body_md
-    assert "- **Verdict**: REQUEST CHANGES" in body_md
+    assert "### Overview" not in body_md
+    assert "### Executive Summary" not in body_md
+    assert "#### Overview" not in body_md
 
 
 @pytest.mark.asyncio
@@ -479,8 +487,7 @@ async def test_record_review_comments_extracts_submodule_ci_status(
     data = json.loads(_tool_text(res))
     assert data["review_body_path"] is not None
     body_md = Path(data["review_body_path"]).read_text(encoding="utf-8")
-    assert "### Updated Submodule CI Status" in body_md
-    assert "<details>" in body_md
-    assert "<summary><b>Submodule CI Status Report</b></summary>" in body_md
+    assert "<details>\n<summary><b>Updated Submodule CI Status</b></summary>" in body_md
+    assert "### Updated Submodule CI Status" not in body_md
     assert "`src/cece` (L1)" in body_md
     assert "`src/cece/extern/helm` (L2)" in body_md

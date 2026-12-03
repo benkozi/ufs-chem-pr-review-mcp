@@ -709,10 +709,15 @@ def build_pending_review_payload(
     if clean_overview or exec_bullets:
         exec_sections: list[str] = []
         if clean_overview:
-            exec_sections.append(f"#### Overview\n{clean_overview}")
+            exec_sections.append(clean_overview)
         if exec_bullets:
             exec_sections.append("\n".join(f"- {b}" for b in exec_bullets))
-        summary_parts.append("### Executive Summary\n\n" + "\n\n".join(exec_sections))
+        summary_parts.append(
+            "<details>\n"
+            "<summary><b>Overview</b></summary>\n\n"
+            + "\n\n".join(exec_sections)
+            + "\n\n</details>"
+        )
     cleaned_sub = ""
     if submodule_ci_report and submodule_ci_report.strip():
         cleaned_sub = re.sub(
@@ -723,28 +728,27 @@ def build_pending_review_payload(
         ).strip()
     if cleaned_sub:
         summary_parts.append(
-            "### Updated Submodule CI Status\n\n"
             "<details>\n"
-            "<summary><b>Submodule CI Status Report</b></summary>\n\n"
+            "<summary><b>Updated Submodule CI Status</b></summary>\n\n"
             f"{cleaned_sub}\n\n"
             "</details>"
         )
     else:
         summary_parts.append(
-            "### Updated Submodule CI Status\n\n"
             "<details>\n"
-            "<summary><b>Submodule CI Status Report</b> (No submodules present or updated)</summary>\n\n"
+            "<summary><b>Updated Submodule CI Status</b> (No submodules present or updated)</summary>\n\n"
             "No submodules present or updated.\n\n"
             "</details>"
         )
     if out_of_diff_notes:
         summary_parts.append(
-            "### File-Level & Out-of-Diff Findings\n\n"
+            "<details>\n"
+            "<summary><b>File-Level &amp; Out-of-Diff Findings</b></summary>\n\n"
             + "\n\n---\n\n".join(out_of_diff_notes)
+            + "\n\n</details>"
         )
     else:
         summary_parts.append(
-            "### File-Level & Out-of-Diff Findings\n\n"
             "<details>\n"
             "<summary><b>File-Level &amp; Out-of-Diff Findings</b> (No file-level or out-of-diff findings)</summary>\n\n"
             "No file-level or out-of-diff findings.\n\n"

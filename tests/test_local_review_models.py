@@ -308,7 +308,11 @@ No location bullet here.
     assert payload_no_diff.comments[0].start_line == 12
     assert payload_no_diff.comments[0].line == 18
     assert payload_no_diff.body is not None
-    assert "File-Level & Out-of-Diff Findings" in payload_no_diff.body
+    assert (
+        "<details>\n<summary><b>File-Level &amp; Out-of-Diff Findings</b></summary>"
+        in payload_no_diff.body
+    )
+    assert "### File-Level & Out-of-Diff Findings" not in payload_no_diff.body
 
     # Test build_pending_review_payload with diff_text filtering
     diff_text = """diff --git a/src/mod.cpp b/src/mod.cpp
@@ -437,7 +441,10 @@ def test_build_pending_review_payload_includes_model_and_vendor() -> None:
         in payload.body
     )
     assert "<br>" not in payload.body
-    assert "### Executive Summary" in payload.body
+    assert "<details>\n<summary><b>Overview</b></summary>" in payload.body
+    assert "### Overview" not in payload.body
+    assert "### Executive Summary" not in payload.body
+    assert "#### Overview" not in payload.body
     assert "- **Verdict**: REQUEST CHANGES" in payload.body
     assert (
         "- **Ponytail**: ~76 lines removable across unit test harnesses" in payload.body
@@ -558,16 +565,16 @@ def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:
         submodule_ci_report=f"### Updated Submodule CI Status\n\n{extracted}",
     )
     assert payload.body is not None
-    assert payload.body.count("### Updated Submodule CI Status") == 1
+    assert "### Updated Submodule CI Status" not in payload.body
     assert (
-        "<details>\n<summary><b>Submodule CI Status Report</b></summary>"
+        "<details>\n<summary><b>Updated Submodule CI Status</b></summary>"
         in payload.body
     )
     assert "`ufs-community/CECE`" in payload.body
     assert "</details>" in payload.body
-    assert payload.body.index("### Executive Summary") < payload.body.index(
-        "### Updated Submodule CI Status"
-    )
+    assert payload.body.index(
+        "<summary><b>Overview</b></summary>"
+    ) < payload.body.index("<summary><b>Updated Submodule CI Status</b></summary>")
 
     payload_no_sub = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
@@ -575,15 +582,15 @@ def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:
         executive_summary=["**Verdict**: COMMENT"],
     )
     assert payload_no_sub.body is not None
+    assert "### Updated Submodule CI Status" not in payload_no_sub.body
+    assert "### File-Level & Out-of-Diff Findings" not in payload_no_sub.body
     assert (
-        "### Updated Submodule CI Status\n\n"
         "<details>\n"
-        "<summary><b>Submodule CI Status Report</b> (No submodules present or updated)</summary>\n\n"
+        "<summary><b>Updated Submodule CI Status</b> (No submodules present or updated)</summary>\n\n"
         "No submodules present or updated.\n\n"
         "</details>"
     ) in payload_no_sub.body
     assert (
-        "### File-Level & Out-of-Diff Findings\n\n"
         "<details>\n"
         "<summary><b>File-Level &amp; Out-of-Diff Findings</b> (No file-level or out-of-diff findings)</summary>\n\n"
         "No file-level or out-of-diff findings.\n\n"
@@ -619,9 +626,13 @@ def test_parse_review_overview_and_non_bullet_payload_rendering() -> None:
     )
     assert payload.body is not None
     assert (
-        "### Executive Summary\n\n"
-        "#### Overview\n"
+        "<details>\n"
+        "<summary><b>Overview</b></summary>\n\n"
         "This PR simplifies CI checks cleanly.\n\n"
-        "- **Verdict**: REQUEST CHANGES"
+        "- **Verdict**: REQUEST CHANGES\n\n"
+        "</details>"
     ) in payload.body
+    assert "### Overview" not in payload.body
+    assert "### Executive Summary" not in payload.body
+    assert "#### Overview" not in payload.body
     assert "- This PR simplifies CI checks cleanly." not in payload.body

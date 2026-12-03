@@ -247,7 +247,7 @@ GH_TOKEN="github_pat_..." gh api \
 > [!NOTE]
 > **One Pending Review per PR Limit & Diff-Hunk Validation**:
 > - GitHub allows at most **one** `PENDING` review per user per PR at a time. If you already have an open pending review on the PR, either submit/discard it in the GitHub **Files changed** tab first, or delete the pending draft via `gh api`.
-> - If `diff_text` is passed to `record_review_comments` (or `build_pending_review_payload`), any finding targeting a file or line range outside the PR's right-side diff hunks is automatically moved into the top-level pending review summary `body` (`### File-Level & Out-of-Diff Findings`) so GitHub never rejects the `POST` with `HTTP 422 (PullRequestReviewComment.line must be part of the diff)`.
+> - If `diff_text` is passed to `record_review_comments` (or `build_pending_review_payload`), any finding targeting a file or line range outside the PR's right-side diff hunks is automatically moved into the top-level pending review summary `body` (under the collapsible `File-Level & Out-of-Diff Findings` `<details>` block) so GitHub never rejects the `POST` with `HTTP 422 (PullRequestReviewComment.line must be part of the diff)`.
 
 ---
 
