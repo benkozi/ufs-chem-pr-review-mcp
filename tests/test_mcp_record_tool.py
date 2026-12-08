@@ -258,26 +258,26 @@ Testing out-of-hunk.
     payload_json = json.loads(
         (tmp_path / "review_payload.json").read_text(encoding="utf-8")
     )
-    # Only the in-hunk finding is kept as an inline comment
-    assert len(payload_json["comments"]) == 1
+    # Both findings are inline: in-hunk on line 15, out-of-hunk anchored to first diff line (10)
+    assert len(payload_json["comments"]) == 2
     assert payload_json["comments"][0]["line"] == 15
+    relocated = payload_json["comments"][1]
+    assert relocated["path"] == "src/core.cpp"
+    assert relocated["line"] == 10
+    assert "<details>" in relocated["body"]
+    assert (
+        "<summary><b>[P2 - Moderate] Out-of-Hunk Finding</b> (<code>src/core.cpp:250</code>)</summary>"
+        in relocated["body"]
+    )
+    assert "</details>" in relocated["body"]
+    assert "`src/core.cpp:250`" in relocated["body"]
     # The top-level body is written to review_payload_body.md for copy-paste submission
     assert "body" not in payload_json
     body_path = tmp_path / "review_payload_body.md"
     assert data["review_body_path"] == str(body_path.resolve())
     body_md = body_path.read_text(encoding="utf-8")
-    assert (
-        "<details>\n<summary><b>File-Level &amp; Out-of-Diff Findings</b></summary>"
-        in body_md
-    )
+    assert "File-Level &amp; Out-of-Diff Findings" not in body_md
     assert "### File-Level & Out-of-Diff Findings" not in body_md
-    assert "<details>" in body_md
-    assert (
-        "<summary><b>[P2 - Moderate] Out-of-Hunk Finding</b> (<code>src/core.cpp:250</code>)</summary>"
-        in body_md
-    )
-    assert "</details>" in body_md
-    assert "`src/core.cpp:250`" in body_md
 
 
 @pytest.mark.asyncio

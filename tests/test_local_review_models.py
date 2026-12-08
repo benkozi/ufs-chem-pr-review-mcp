@@ -350,13 +350,21 @@ diff --git a/src/other.cpp b/src/other.cpp
     payload_with_diff = build_pending_review_payload(
         extra_comments, diff_text=diff_text
     )
-    assert len(payload_with_diff.comments) == 2
+    assert len(payload_with_diff.comments) == 3
     assert payload_with_diff.comments[0].start_line == 12
     assert payload_with_diff.comments[0].line == 18
     assert payload_with_diff.comments[1].start_line is None
     assert payload_with_diff.comments[1].line == 15
+    relocated = payload_with_diff.comments[2]
+    assert relocated.path == "src/mod.cpp"
+    assert relocated.line == 10
+    assert relocated.start_line is None
+    assert (
+        "`src/mod.cpp:100-105`" in relocated.body
+        or "<code>src/mod.cpp:100-105</code>" in relocated.body
+    )
     assert payload_with_diff.body is not None
-    assert "`src/mod.cpp:100-105`" in payload_with_diff.body
+    assert "File-Level &amp; Out-of-Diff Findings" not in payload_with_diff.body
 
 
 def test_get_mcp_server_commit_hash_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -590,12 +598,7 @@ def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:
         "No submodules present or updated.\n\n"
         "</details>"
     ) in payload_no_sub.body
-    assert (
-        "<details>\n"
-        "<summary><b>File-Level &amp; Out-of-Diff Findings</b> (No file-level or out-of-diff findings)</summary>\n\n"
-        "No file-level or out-of-diff findings.\n\n"
-        "</details>"
-    ) in payload_no_sub.body
+    assert "File-Level &amp; Out-of-Diff Findings" not in payload_no_sub.body
 
 
 def test_parse_review_overview_and_non_bullet_payload_rendering() -> None:
@@ -636,3 +639,151 @@ def test_parse_review_overview_and_non_bullet_payload_rendering() -> None:
     assert "### Executive Summary" not in payload.body
     assert "#### Overview" not in payload.body
     assert "- This PR simplifies CI checks cleanly." not in payload.body
+
+
+def test_build_pending_review_payload_anchors_file_level_and_out_of_diff() -> None:
+    diff_text = """diff --git a/deleted.F90 b/deleted.F90
+--- a/deleted.F90
++++ /dev/null
+@@ -1,3 +0,0 @@
+-old
+diff --git a/src/first.F90 b/src/first.F90
+--- a/src/first.F90
++++ b/src/first.F90
+@@ -5,3 +5,4 @@
++integer :: x
+diff --git a/src/second.F90 b/src/second.F90
+--- a/src/second.F90
++++ b/src/second.F90
+@@ -20,2 +20,3 @@
++real :: y
+"""
+    comments = [
+        # Modified file: two relocated findings (1 file-level, 1 out-of-diff with suggestion) -> 1 aggregated comment on src/second.F90:20
+        LocalReviewCommentInput(
+            path="src/second.F90",
+            line=None,
+            body="**[P2 - Moderate] File-level header missing**\n\nAdd module doc.",
+        ),
+        LocalReviewCommentInput(
+            path="src/second.F90",
+            line=99,
+            body="**[P1 - Major] Out-of-hunk bug**\n\nFix allocation.",
+            suggested_change="allocate(arr(n), stat=rc)",
+        ),
+        # Collision on first modified file: own out-of-diff + unmodified file + PR-wide -> 1 aggregated comment on src/first.F90:5
+        LocalReviewCommentInput(
+            path="src/first.F90",
+            line=50,
+            body="Plain unheaded note on first file",
+        ),
+        LocalReviewCommentInput(
+            path="src/untouched.F90",
+            line=12,
+            body="**[P2 - Moderate] Untouched file note**\n\nCheck caller.",
+        ),
+        LocalReviewCommentInput(
+            path="unknown",
+            line=None,
+            body="**[P3 - Minor] PR-wide note**\n\nUpdate changelog.",
+        ),
+    ]
+    payload = build_pending_review_payload(
+        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+    )
+    assert len(payload.comments) == 2
+
+    by_path = {c.path: c for c in payload.comments}
+    assert set(by_path.keys()) == {"src/second.F90", "src/first.F90"}
+
+    sec = by_path["src/second.F90"]
+    assert sec.line == 20
+    assert sec.start_line is None
+    assert sec.body.startswith("**File-Level & Out-of-Diff Findings**")
+    assert (
+        "<summary><b>[P2 - Moderate] File-level header missing</b> (<code>src/second.F90</code>)</summary>"
+        in sec.body
+    )
+    assert (
+        "<summary><b>[P1 - Major] Out-of-hunk bug</b> (<code>src/second.F90:99</code>)</summary>"
+        in sec.body
+    )
+    assert "```suggestion" not in sec.body
+    assert "```\nallocate(arr(n), stat=rc)\n```" in sec.body
+
+    fst = by_path["src/first.F90"]
+    assert fst.line == 5
+    assert fst.start_line is None
+    assert fst.body.startswith("**PR-Wide & Out-of-Diff Findings**")
+    assert "<details>" in fst.body
+    assert "Plain unheaded note on first file" in fst.body
+    assert (
+        "<summary><b>[P2 - Moderate] Untouched file note</b> (<code>src/untouched.F90:12</code>)</summary>"
+        in fst.body
+    )
+    assert (
+        "<summary><b>[P3 - Minor] PR-wide note</b> (<code>General</code>)</summary>"
+        in fst.body
+    )
+
+    assert payload.body is not None
+    assert "File-Level &amp; Out-of-Diff Findings" not in payload.body
+
+
+def test_build_pending_review_payload_single_relocated_finding_no_extra_header() -> (
+    None
+):
+    diff_text = """diff --git a/src/mod.F90 b/src/mod.F90
+--- a/src/mod.F90
++++ b/src/mod.F90
+@@ -10,2 +10,3 @@
++integer :: k
+"""
+    comments = [
+        LocalReviewCommentInput(
+            path="src/mod.F90",
+            line=None,
+            body="**[P2 - Moderate] Single file-level note**\n\nBody text.",
+        )
+    ]
+    payload = build_pending_review_payload(
+        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+    )
+    assert len(payload.comments) == 1
+    assert payload.comments[0].path == "src/mod.F90"
+    assert payload.comments[0].line == 10
+    assert not payload.comments[0].body.startswith(
+        "**File-Level & Out-of-Diff Findings**"
+    )
+    assert payload.comments[0].body.startswith(
+        "<details>\n<summary><b>[P2 - Moderate] Single file-level note</b>"
+    )
+
+
+def test_build_pending_review_payload_delete_only_diff_falls_back_to_body() -> None:
+    diff_text = """diff --git a/old.F90 b/old.F90
+--- a/old.F90
++++ /dev/null
+@@ -1,3 +0,0 @@
+-old
+"""
+    comments = [
+        LocalReviewCommentInput(
+            path="old.F90",
+            line=None,
+            body="**[P2 - Moderate] Deleted file check**\n\nVerify references removed.",
+        )
+    ]
+    payload = build_pending_review_payload(
+        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+    )
+    assert len(payload.comments) == 0
+    assert payload.body is not None
+    assert (
+        "<summary><b>File-Level &amp; Out-of-Diff Findings</b></summary>"
+        in payload.body
+    )
+    assert (
+        "<summary><b>[P2 - Moderate] Deleted file check</b> (<code>old.F90</code>)</summary>"
+        in payload.body
+    )
