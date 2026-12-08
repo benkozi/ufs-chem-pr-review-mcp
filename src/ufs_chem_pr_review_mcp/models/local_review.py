@@ -369,7 +369,7 @@ def _first_diff_anchor(
 
 def _demote_suggestion_fences(text: str) -> str:
     """Convert GitHub ``suggestion`` code fences to plain fences so relocated comments never patch line 1."""
-    return re.sub(r"(?im)^([ \t]*```)[ \t]*suggestion\b[^\n]*$", r"\1", text)
+    return re.sub(r"(?im)^([ \t]*`{3,})[ \t]*suggestion\b[^\n]*$", r"\1", text)
 
 
 def _format_out_of_diff_note(loc_label: str, rendered_text: str) -> str:
@@ -617,7 +617,7 @@ def build_pending_review_payload(
     )
     diff_ranges = parse_diff_right_ranges(diff_text) if diff_text else {}
     fallback_anchor = _first_diff_anchor(diff_ranges)
-    has_diff_filter = fallback_anchor is not None
+    has_diff_filter = bool(diff_text and diff_text.strip())
 
     inline_comments: list[GitHubInlineComment] = []
     relocated_by_anchor: dict[tuple[str, int], list[tuple[str, bool]]] = {}

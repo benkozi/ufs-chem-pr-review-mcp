@@ -772,7 +772,12 @@ def test_build_pending_review_payload_delete_only_diff_falls_back_to_body() -> N
             path="old.F90",
             line=None,
             body="**[P2 - Moderate] Deleted file check**\n\nVerify references removed.",
-        )
+        ),
+        LocalReviewCommentInput(
+            path="old.F90",
+            line=2,
+            body="**[P1 - Major] Deleted line check**\n\nVerify callers updated.",
+        ),
     ]
     payload = build_pending_review_payload(
         comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
@@ -787,3 +792,37 @@ def test_build_pending_review_payload_delete_only_diff_falls_back_to_body() -> N
         "<summary><b>[P2 - Moderate] Deleted file check</b> (<code>old.F90</code>)</summary>"
         in payload.body
     )
+    assert (
+        "<summary><b>[P1 - Major] Deleted line check</b> (<code>old.F90:2</code>)</summary>"
+        in payload.body
+    )
+
+
+def test_build_pending_review_payload_demotes_four_backtick_suggestion_in_body() -> (
+    None
+):
+    diff_text = """diff --git a/src/mod.F90 b/src/mod.F90
+--- a/src/mod.F90
++++ b/src/mod.F90
+@@ -10,2 +10,3 @@
++integer :: k
+"""
+    comments = [
+        LocalReviewCommentInput(
+            path="src/mod.F90",
+            line=99,
+            body=(
+                "**[P1 - Major] Out-of-hunk four-backtick suggestion**\n\n"
+                "Fix this:\n\n"
+                "````suggestion\n"
+                "integer :: k = 0\n"
+                "````"
+            ),
+        )
+    ]
+    payload = build_pending_review_payload(
+        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+    )
+    assert len(payload.comments) == 1
+    assert "````suggestion" not in payload.comments[0].body
+    assert "````\ninteger :: k = 0\n````" in payload.comments[0].body
