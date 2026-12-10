@@ -16,6 +16,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
     get_mcp_server_commit_hash,
     parse_diff_right_ranges,
     parse_review_executive_summary,
+    parse_review_haiku,
     parse_review_markdown_findings,
     parse_review_model_attribution,
     parse_review_overview,
@@ -639,6 +640,51 @@ def test_parse_review_overview_and_non_bullet_payload_rendering() -> None:
     assert "### Executive Summary" not in payload.body
     assert "#### Overview" not in payload.body
     assert "- This PR simplifies CI checks cleanly." not in payload.body
+
+
+def test_parse_review_haiku_and_rendering_above_overview() -> None:
+    assert parse_review_haiku("No executive summary section here.") is None
+    assert (
+        parse_review_haiku("## 1. Executive Summary & Verdict\n### Overview\nHi.\n")
+        is None
+    )
+
+    md = (
+        "## 1. Executive Summary & Verdict\n\n"
+        "### Haiku\n"
+        "> *Ocean winds arise,*\n"
+        "> *Sulfur drifts into the sky,*\n"
+        "> *Clean flux meets the sea.*\n\n"
+        "### Overview\n"
+        "This PR adds GOCART DMS emissions cleanly.\n\n"
+        "- **Verdict**: REQUEST CHANGES\n"
+        "## 2. Next Section\n"
+    )
+    haiku = parse_review_haiku(md)
+    assert haiku == (
+        "> *Ocean winds arise,*\n"
+        "> *Sulfur drifts into the sky,*\n"
+        "> *Clean flux meets the sea.*"
+    )
+    assert parse_review_overview(md) == "This PR adds GOCART DMS emissions cleanly."
+
+    payload = build_pending_review_payload(
+        [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
+        mcp_commit_hash="ef332888632dd4d4afa20891a1319da37bfedf0f",
+        haiku="Ocean winds arise,\nSulfur drifts into the sky,\nClean flux meets the sea.",
+        overview="This PR adds GOCART DMS emissions cleanly.",
+        executive_summary=["**Verdict**: REQUEST CHANGES"],
+    )
+    assert payload.body is not None
+    expected_haiku = (
+        "> *Ocean winds arise,*\n"
+        "> *Sulfur drifts into the sky,*\n"
+        "> *Clean flux meets the sea.*"
+    )
+    assert expected_haiku in payload.body
+    assert payload.body.index(expected_haiku) < payload.body.index(
+        "<details>\n<summary><b>Overview</b></summary>"
+    )
 
 
 def test_build_pending_review_payload_anchors_file_level_and_out_of_diff() -> None:

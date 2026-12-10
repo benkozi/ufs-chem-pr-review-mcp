@@ -491,3 +491,62 @@ async def test_record_review_comments_extracts_submodule_ci_status(
     assert "### Updated Submodule CI Status" not in body_md
     assert "`src/cece` (L1)" in body_md
     assert "`src/cece/extern/helm` (L2)" in body_md
+
+
+@pytest.mark.asyncio
+async def test_record_review_comments_extracts_and_renders_haiku_above_overview(
+    mcp_app: FastMCP, tmp_path: Path
+) -> None:
+    md_path = tmp_path / "review-with-haiku.md"
+    md_path.write_text(
+        """# Pull Request Review: [ufs-community/CECE#208]
+
+## 1. Executive Summary & Verdict
+
+### Haiku
+> *Ocean winds arise,*
+> *Sulfur drifts into the sky,*
+> *Clean flux meets the sea.*
+
+### Overview
+This PR adds native Kokkos GOCART2G DMS emissions.
+
+- **Verdict**: REQUEST CHANGES
+- **SI Model & Vendor**: Google / Gemini 4 Neon (Thinking Effort: Medium)
+
+## 5. Detailed Findings & Machine-Applicable Suggestions
+
+### [P1] Sample Finding
+- **Location**: `src/core.cpp:12`
+- **Problem**: Test problem.
+""",
+        encoding="utf-8",
+    )
+    sample_diff = """diff --git a/src/core.cpp b/src/core.cpp
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -10,5 +10,5 @@
+ int a = 1;
+"""
+    res = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CECE",
+            "pr_number": 208,
+            "review_file_path": str(md_path),
+            "diff_text": sample_diff,
+        },
+    )
+    data = json.loads(_tool_text(res))
+    assert data["review_body_path"] is not None
+    body_md = Path(data["review_body_path"]).read_text(encoding="utf-8")
+    expected_haiku = (
+        "> *Ocean winds arise,*\n"
+        "> *Sulfur drifts into the sky,*\n"
+        "> *Clean flux meets the sea.*"
+    )
+    assert expected_haiku in body_md
+    assert body_md.index(expected_haiku) < body_md.index(
+        "<details>\n<summary><b>Overview</b></summary>"
+    )
+    assert "### Haiku" not in body_md

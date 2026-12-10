@@ -445,6 +445,53 @@ _OVERVIEW_SECTION_RE = re.compile(
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 
+_HAIKU_SECTION_RE = re.compile(
+    r"^#{3,4}\s+Haiku\b[^\n]*\n(.*?)(?=^#{2,4}\s|^\s*[-*]\s+\*\*|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+
+def _normalize_haiku(haiku: str | None) -> str | None:
+    """Normalize a PR-inspired haiku into a clean multi-line italic blockquote."""
+    if not haiku:
+        return None
+    cleaned = re.sub(
+        r"^#{3,4}\s+Haiku\b[^\n]*\n+",
+        "",
+        haiku.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            line = line.lstrip(">").strip()
+        if line.startswith(("- ", "* ")):
+            line = line[2:].strip()
+        if len(line) >= 2 and (
+            (line.startswith("*") and line.endswith("*"))
+            or (line.startswith("_") and line.endswith("_"))
+        ):
+            line = line[1:-1].strip()
+        if line:
+            lines.append(line)
+    if not lines:
+        return None
+    return "\n".join(f"> *{line}*" for line in lines)
+
+
+def parse_review_haiku(markdown_text: str) -> str | None:
+    """Extract the '### Haiku' stanza from Section 1 of a review markdown document."""
+    sec_match = _EXEC_SUMMARY_SECTION_RE.search(markdown_text)
+    if not sec_match:
+        return None
+    haiku_match = _HAIKU_SECTION_RE.search(sec_match.group(1))
+    if not haiku_match:
+        return None
+    return _normalize_haiku(haiku_match.group(1))
+
 
 def _normalize_overview(overview: str | None) -> str | None:
     """Normalize an overview paragraph, stripping any accidental heading or bullet prefix."""
@@ -592,6 +639,7 @@ def build_pending_review_payload(
     model_vendor: str | None = None,
     model_name: str | None = None,
     thinking_effort: str | None = None,
+    haiku: str | None = None,
     overview: str | None = None,
     executive_summary: list[str] | str | None = None,
     submodule_ci_report: str | None = None,
@@ -770,6 +818,9 @@ def build_pending_review_payload(
         header_lines.append(model_line)
     header_lines.append(pending_line)
     summary_parts = ["\n".join(header_lines)]
+    clean_haiku = _normalize_haiku(haiku)
+    if clean_haiku:
+        summary_parts.append(clean_haiku)
     clean_overview = _normalize_overview(overview)
     exec_bullets = _normalize_executive_summary_bullets(
         executive_summary, max_bullets=5
