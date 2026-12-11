@@ -68,6 +68,10 @@ class LocalReviewCommentInput(BaseModel):
     body: str = Field(
         description="Markdown text of the review comment explaining the issue, rationale, and recommendation"
     )
+    summary: str | None = Field(
+        default=None,
+        description="Optional human-friendly 1-3 sentence summary rendered above the collapsible Detail block in GitHub inline comments",
+    )
     category: ReviewCategory = Field(
         default=ReviewCategory.CORRECTNESS,
         description="Review taxonomy category (e.g. physics_chemistry, over_engineering, style_standards, performance)",
@@ -297,16 +301,35 @@ def parse_review_markdown_findings(
             start_line = None
             line = first_line
 
+        summary_match = re.search(
+            r"^\s*-\s*\*\*Summary\*\*:\s*(.+?)(?=\n\s*(?:-\s*\*\*|\*\*|```|\n)|\Z)",
+            content,
+            flags=re.MULTILINE | re.DOTALL | re.IGNORECASE,
+        )
+        summary = (
+            re.sub(r"\s+", " ", summary_match.group(1)).strip()
+            if summary_match
+            else None
+        )
+
+        cleaned_content = re.sub(
+            r"^\s*-\s*\*\*Summary\*\*:\s*.+?(?=\n\s*(?:-\s*\*\*|\*\*|```|\n)|\Z)\n?",
+            "",
+            content,
+            flags=re.MULTILINE | re.DOTALL | re.IGNORECASE,
+        )
         cleaned_content = re.sub(
             r"^\s*- \*\*(?:Recommended Post Location|Tag)\*\*:[^\n]*\n?",
             "",
-            content,
+            cleaned_content,
             flags=re.MULTILINE,
         )
         cleaned_content = re.sub(r"\n+---\s*\Z", "", cleaned_content).strip()
 
-        sugg_match = re.search(r"```suggestion\n(.*?)\n```", cleaned_content, re.DOTALL)
-        suggested_change = sugg_match.group(1) if sugg_match else None
+        sugg_match = re.search(
+            r"(`{3,})suggestion\n(.*?)\n\1", cleaned_content, re.DOTALL
+        )
+        suggested_change = sugg_match.group(2) if sugg_match else None
 
         category = _infer_finding_category(title, cleaned_content)
         lang = detect_language(path)
@@ -318,6 +341,7 @@ def parse_review_markdown_findings(
                 line=line,
                 start_line=start_line,
                 body=body,
+                summary=summary,
                 category=category,
                 severity=severity,
                 language=lang,
@@ -357,8 +381,102 @@ def _range_in_hunks(
     return any(h_start <= start_line and end_line <= h_end for h_start, h_end in hunks)
 
 
+def _first_diff_anchor(
+    diff_ranges: dict[str, list[tuple[int, int]]],
+) -> tuple[str, int] | None:
+    """Return ``(path, first_right_line)`` for the first diff file with at least one right-side hunk."""
+    for path, hunks in diff_ranges.items():
+        if hunks:
+            return (path, hunks[0][0])
+    return None
+
+
+_SUGGESTION_BLOCK_RE = re.compile(
+    r"(?m)^([ \t]*(`{3,})suggestion\b[^\n]*\n.*?\n[ \t]*\2)[ \t]*$",
+    re.DOTALL,
+)
+
+
+def _normalize_comment_summary(summary: str | None, max_sentences: int = 3) -> str:
+    """Normalize a friendly inline comment summary to at most ``max_sentences`` sentences."""
+    if not summary:
+        return ""
+    text = re.sub(r"\s+", " ", summary).strip()
+    if text.startswith(("- ", "* ")):
+        text = text[2:].strip()
+    if not text:
+        return ""
+
+    # Split into at most max_sentences while ignoring punctuation inside backticks.
+    in_code = False
+    sentence_ends: list[int] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            in_code = not in_code
+        elif not in_code and ch in ".!?":
+            next_i = i + 1
+            while next_i < n and text[next_i] in "\"')]}":
+                next_i += 1
+            if next_i == n or text[next_i].isspace():
+                sentence_ends.append(next_i)
+                if len(sentence_ends) == max_sentences:
+                    return text[:next_i].strip()
+        i += 1
+    return text
+
+
+def _format_friendly_inline_body(
+    comment: LocalReviewCommentInput, rendered_text: str
+) -> str:
+    """Render a friendly 1-3 sentence summary above a collapsed Detail block when summary is set.
+
+    Any GitHub ``suggestion`` fenced blocks are kept outside ``<details>`` so the
+    one-click Commit suggestion button remains immediately accessible.
+    """
+    clean_summary = _normalize_comment_summary(comment.summary, max_sentences=3)
+    if not clean_summary or "<summary><b>Detail</b></summary>" in rendered_text:
+        return rendered_text
+
+    badge = f"**[{comment.severity.value} - {comment.severity.label}]**"
+    if re.match(
+        rf"^\*\*\[{re.escape(comment.severity.value)}\b",
+        clean_summary,
+    ):
+        header_summary = clean_summary
+    else:
+        header_summary = f"{badge} {clean_summary}"
+
+    suggestion_blocks: list[str] = []
+
+    def _extract_suggestion(match: re.Match[str]) -> str:
+        suggestion_blocks.append(match.group(1).strip())
+        return ""
+
+    detail_body = _SUGGESTION_BLOCK_RE.sub(_extract_suggestion, rendered_text)
+    detail_body = re.sub(r"\n{3,}", "\n\n", detail_body).strip()
+
+    parts = [header_summary]
+    if detail_body:
+        parts.append(
+            "<details>\n"
+            "<summary><b>Detail</b></summary>\n\n"
+            f"{detail_body}\n\n"
+            "</details>"
+        )
+    parts.extend(suggestion_blocks)
+    return "\n\n".join(parts)
+
+
+def _demote_suggestion_fences(text: str) -> str:
+    """Convert GitHub ``suggestion`` code fences to plain fences so relocated comments never patch line 1."""
+    return re.sub(r"(?im)^([ \t]*`{3,})[ \t]*suggestion\b[^\n]*$", r"\1", text)
+
+
 def _format_out_of_diff_note(loc_label: str, rendered_text: str) -> str:
-    """Format an out-of-diff finding with a collapsible details block under its [P*] heading."""
+    """Format an out-of-diff finding with a visible title and collapsible details block."""
     parts = rendered_text.split("\n\n", 1)
     first_line = parts[0].strip()
     rest = parts[1].strip() if len(parts) > 1 else ""
@@ -373,8 +491,17 @@ def _format_out_of_diff_note(loc_label: str, rendered_text: str) -> str:
             f"{rest}\n\n"
             "</details>"
         )
-    prefix = f"#### `{loc_label}`" if loc_label != "General" else "#### General"
-    return f"{prefix}\n\n{rendered_text}"
+    summary_label = (
+        "<b>General</b>"
+        if loc_label == "General"
+        else f"<b><code>{html.escape(loc_label)}</code></b>"
+    )
+    return (
+        "<details>\n"
+        f"<summary>{summary_label}</summary>\n\n"
+        f"{rendered_text}\n\n"
+        "</details>"
+    )
 
 
 def get_mcp_server_commit_hash() -> str:
@@ -396,13 +523,13 @@ def get_mcp_server_commit_hash() -> str:
 
 
 _MODEL_VENDOR_RE = re.compile(
-    r"^\s*-\s*\*\*AI\s+Model\s*(?:&|and)\s*Vendor\*\*\s*:\s*(.+?)\s*$",
+    r"^\s*-\s*\*\*(?:SI|AI)\s+Model\s*(?:&|and)\s*Vendor\*\*\s*:\s*(.+?)\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
 
 def parse_review_model_attribution(markdown_text: str) -> str | None:
-    """Extract the 'AI Model & Vendor' attribution string from review markdown if present."""
+    """Extract the 'SI Model & Vendor' (or legacy 'AI Model & Vendor') attribution string from review markdown if present."""
     match = _MODEL_VENDOR_RE.search(markdown_text)
     if match:
         val = match.group(1).strip()
@@ -415,6 +542,87 @@ _EXEC_SUMMARY_SECTION_RE = re.compile(
     r"^##\s+1\.\s+Executive\s+Summary.*?\n(.*?)(?=^##\s+\d+\.|\Z)",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
+
+_OVERVIEW_SECTION_RE = re.compile(
+    r"^#{3,4}\s+Overview\b[^\n]*\n(.*?)(?=^#{2,4}\s|^\s*[-*]\s+\*\*|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+_HAIKU_SECTION_RE = re.compile(
+    r"^#{3,4}\s+Haiku\b[^\n]*\n(.*?)(?=^#{2,4}\s|^\s*[-*]\s+\*\*|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+
+def _normalize_haiku(haiku: str | None) -> str | None:
+    """Normalize a PR-inspired haiku into a clean multi-line italic blockquote."""
+    if not haiku:
+        return None
+    cleaned = re.sub(
+        r"^#{3,4}\s+Haiku\b[^\n]*\n+",
+        "",
+        haiku.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            line = line.lstrip(">").strip()
+        if line.startswith(("- ", "* ")):
+            line = line[2:].strip()
+        if len(line) >= 2 and (
+            (line.startswith("*") and line.endswith("*"))
+            or (line.startswith("_") and line.endswith("_"))
+        ):
+            line = line[1:-1].strip()
+        if line:
+            lines.append(line)
+    if not lines:
+        return None
+    return "\n".join(f"> *{line}*" for line in lines)
+
+
+def parse_review_haiku(markdown_text: str) -> str | None:
+    """Extract the '### Haiku' stanza from Section 1 of a review markdown document."""
+    sec_match = _EXEC_SUMMARY_SECTION_RE.search(markdown_text)
+    if not sec_match:
+        return None
+    haiku_match = _HAIKU_SECTION_RE.search(sec_match.group(1))
+    if not haiku_match:
+        return None
+    return _normalize_haiku(haiku_match.group(1))
+
+
+def _normalize_overview(overview: str | None) -> str | None:
+    """Normalize an overview paragraph, stripping any accidental heading or bullet prefix."""
+    if not overview:
+        return None
+    cleaned = re.sub(
+        r"^#{3,4}\s+Overview\b[^\n]*\n+",
+        "",
+        overview.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    if cleaned.startswith(("- ", "* ")):
+        cleaned = cleaned[2:].strip()
+    cleaned = re.sub(
+        r"^\*\*Overview\*\*:?\s*", "", cleaned, flags=re.IGNORECASE
+    ).strip()
+    return cleaned or None
+
+
+def parse_review_overview(markdown_text: str) -> str | None:
+    """Extract the '### Overview' prose paragraph from Section 1 of a review markdown document."""
+    sec_match = _EXEC_SUMMARY_SECTION_RE.search(markdown_text)
+    if not sec_match:
+        return None
+    ov_match = _OVERVIEW_SECTION_RE.search(sec_match.group(1))
+    if not ov_match:
+        return None
+    return _normalize_overview(ov_match.group(1))
 
 
 def parse_review_executive_summary(
@@ -429,6 +637,7 @@ def parse_review_executive_summary(
     bullets: list[str] = []
     skip_prefixes = (
         "**target repo",
+        "**si model",
         "**ai model",
         "**change groups reviewed",
     )
@@ -475,6 +684,29 @@ def parse_review_executive_summary(
     return bullets[:max_bullets]
 
 
+_SUBMODULE_CI_SECTION_RE = re.compile(
+    r"^###\s+Updated\s+Submodule\s+CI\s+Status\b[^\n]*\n(.*?)(?=^#{2,3}\s|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+
+def parse_review_submodule_ci_status(markdown_text: str) -> str | None:
+    """Extract the '### Updated Submodule CI Status' markdown block from a review report if non-empty."""
+    match = _SUBMODULE_CI_SECTION_RE.search(markdown_text)
+    if not match:
+        return None
+    body = match.group(1).strip()
+    if not body:
+        return None
+    if "|" not in body and re.search(
+        r"\b(?:no\s+(?:updated\s+)?submodules(?:\s+present(?:\s+or\s+updated)?)?|none)\b",
+        body,
+        re.IGNORECASE,
+    ):
+        return None
+    return body
+
+
 def _normalize_executive_summary_bullets(
     executive_summary: list[str] | str | None, max_bullets: int = 5
 ) -> list[str]:
@@ -510,13 +742,19 @@ def build_pending_review_payload(
     model_vendor: str | None = None,
     model_name: str | None = None,
     thinking_effort: str | None = None,
+    haiku: str | None = None,
+    overview: str | None = None,
     executive_summary: list[str] | str | None = None,
+    submodule_ci_report: str | None = None,
 ) -> GitHubReviewPayload:
     """Build a pending-only GitHubReviewPayload (no event field) from review findings.
 
-    If ``diff_text`` is provided, findings whose file or line range falls outside
-    the PR's right-side diff hunks are automatically folded into the top-level
-    pending review summary body so ``gh api`` never rejects the POST with HTTP 422.
+    If ``diff_text`` contains right-side diff hunks, file-level and out-of-diff
+    findings are anchored to the first available right-side diff line of their
+    modified file (or the first modified file in the PR diff for unmodified/PR-wide
+    findings), aggregated into at most one collapsed-per-finding inline comment per
+    anchor line. Only when no right-side diff hunks exist do they fall back to the
+    top-level review summary body.
     """
     mcp_commit = mcp_commit_hash or get_mcp_server_commit_hash()
     commit_ref = (
@@ -526,13 +764,30 @@ def build_pending_review_payload(
     )
     inline_footer = (
         "\n\n---\n"
-        f"*Note: this comment was made by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ {commit_ref}*"
+        f"*Note: this comment generated by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ {commit_ref}*"
     )
     diff_ranges = parse_diff_right_ranges(diff_text) if diff_text else {}
-    has_diff_filter = bool(diff_ranges)
+    fallback_anchor = _first_diff_anchor(diff_ranges)
+    has_diff_filter = bool(diff_text and diff_text.strip())
 
     inline_comments: list[GitHubInlineComment] = []
+    relocated_by_anchor: dict[tuple[str, int], list[tuple[str, bool]]] = {}
     out_of_diff_notes: list[str] = []
+
+    def _record_relocated(path: str, loc_label: str, raw_rendered: str) -> None:
+        sanitized = _demote_suggestion_fences(raw_rendered)
+        formatted = _format_out_of_diff_note(loc_label, sanitized)
+        if fallback_anchor is not None:
+            file_hunks = diff_ranges.get(path, []) if path != "unknown" else []
+            if file_hunks:
+                anchor = (path, file_hunks[0][0])
+                is_external = False
+            else:
+                anchor = fallback_anchor
+                is_external = True
+            relocated_by_anchor.setdefault(anchor, []).append((formatted, is_external))
+        else:
+            out_of_diff_notes.append(formatted)
 
     for c in comments:
         temp_comment = GitHubInlineComment(
@@ -542,15 +797,16 @@ def build_pending_review_payload(
             suggested_change=c.suggested_change,
         )
         rendered_text = temp_comment.rendered_body()
+        friendly_rendered = _format_friendly_inline_body(c, rendered_text)
         inline_body = (
-            rendered_text
-            if "ufs-chem-pr-review-mcp" in rendered_text
-            else f"{rendered_text.rstrip()}{inline_footer}"
+            friendly_rendered
+            if "ufs-chem-pr-review-mcp" in friendly_rendered
+            else f"{friendly_rendered.rstrip()}{inline_footer}"
         )
 
         if c.line is None or c.path == "unknown":
             loc_label = c.path if c.path != "unknown" else "General"
-            out_of_diff_notes.append(_format_out_of_diff_note(loc_label, rendered_text))
+            _record_relocated(c.path, loc_label, rendered_text)
             continue
 
         s_line = (
@@ -590,9 +846,7 @@ def build_pending_review_payload(
                     if s_line is not None
                     else f"{c.path}:{c.line}"
                 )
-                out_of_diff_notes.append(
-                    _format_out_of_diff_note(loc_str, rendered_text)
-                )
+                _record_relocated(c.path, loc_str, rendered_text)
         else:
             inline_comments.append(
                 GitHubInlineComment(
@@ -604,6 +858,32 @@ def build_pending_review_payload(
                     body=inline_body,
                 )
             )
+
+    for (anchor_path, anchor_line), entries in relocated_by_anchor.items():
+        notes = [note for note, _ in entries]
+        has_external = any(is_ext for _, is_ext in entries)
+        if len(notes) > 1:
+            header = (
+                "**PR-Wide & Out-of-Diff Findings**"
+                if has_external
+                else "**File-Level & Out-of-Diff Findings**"
+            )
+            combined_body = f"{header}\n\n" + "\n\n".join(notes)
+        else:
+            combined_body = notes[0]
+        relocated_body = (
+            combined_body
+            if "ufs-chem-pr-review-mcp" in combined_body
+            else f"{combined_body.rstrip()}{inline_footer}"
+        )
+        inline_comments.append(
+            GitHubInlineComment(
+                path=anchor_path,
+                line=anchor_line,
+                side="RIGHT",
+                body=relocated_body,
+            )
+        )
 
     if model_vendor and model_name:
         base_model_attr = f"{model_vendor.strip()} / {model_name.strip()}"
@@ -623,28 +903,72 @@ def build_pending_review_payload(
             base_model_attr = (
                 f"{base_model_attr} (Thinking Effort: {thinking_effort.strip()})"
             )
-        model_line = f"AI Model & Vendor: {base_model_attr}\n"
+        model_line = f"*SI Model & Vendor: {base_model_attr}*"
     elif thinking_effort and thinking_effort.strip():
-        model_line = f"AI Model & Vendor: Thinking Effort: {thinking_effort.strip()}\n"
+        model_line = f"*SI Model & Vendor: Thinking Effort: {thinking_effort.strip()}*"
     else:
         model_line = ""
 
-    summary_parts = [
-        f"Machine-generated comments by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ {commit_ref}\n"
-        f"{model_line}\n"
-        f"Pending code review ({len(inline_comments)} inline diff comment(s), "
-        f"{len(out_of_diff_notes)} file/out-of-diff finding(s))."
-    ]
+    provenance_line = (
+        f"*Machine-generated comments by "
+        f"[ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ {commit_ref}*"
+    )
+    pending_line = (
+        f"*Pending code review ({len(inline_comments)} inline diff comment(s), "
+        f"{len(out_of_diff_notes)} file/out-of-diff finding(s)).*"
+    )
+    header_lines = [provenance_line]
+    if model_line:
+        header_lines.append(model_line)
+    header_lines.append(pending_line)
+    summary_parts = ["\n".join(header_lines)]
+    clean_haiku = _normalize_haiku(haiku)
+    if clean_haiku:
+        summary_parts.append(clean_haiku)
+    clean_overview = _normalize_overview(overview)
     exec_bullets = _normalize_executive_summary_bullets(
         executive_summary, max_bullets=5
     )
-    if exec_bullets:
-        bullet_block = "\n".join(f"- {b}" for b in exec_bullets)
-        summary_parts.append(f"### Executive Summary\n\n{bullet_block}")
+    if clean_overview or exec_bullets:
+        exec_sections: list[str] = []
+        if clean_overview:
+            exec_sections.append(clean_overview)
+        if exec_bullets:
+            exec_sections.append("\n".join(f"- {b}" for b in exec_bullets))
+        summary_parts.append(
+            "<details>\n"
+            "<summary><b>Overview</b></summary>\n\n"
+            + "\n\n".join(exec_sections)
+            + "\n\n</details>"
+        )
+    cleaned_sub = ""
+    if submodule_ci_report and submodule_ci_report.strip():
+        cleaned_sub = re.sub(
+            r"^###\s+Updated\s+Submodule\s+CI\s+Status\b[^\n]*\n+",
+            "",
+            submodule_ci_report.strip(),
+            flags=re.IGNORECASE,
+        ).strip()
+    if cleaned_sub:
+        summary_parts.append(
+            "<details>\n"
+            "<summary><b>Updated Submodule CI Status</b></summary>\n\n"
+            f"{cleaned_sub}\n\n"
+            "</details>"
+        )
+    else:
+        summary_parts.append(
+            "<details>\n"
+            "<summary><b>Updated Submodule CI Status</b> (No submodules present or updated)</summary>\n\n"
+            "No submodules present or updated.\n\n"
+            "</details>"
+        )
     if out_of_diff_notes:
         summary_parts.append(
-            "### File-Level & Out-of-Diff Findings\n\n"
+            "<details>\n"
+            "<summary><b>File-Level &amp; Out-of-Diff Findings</b></summary>\n\n"
             + "\n\n---\n\n".join(out_of_diff_notes)
+            + "\n\n</details>"
         )
 
     return GitHubReviewPayload(

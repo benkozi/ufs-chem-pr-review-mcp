@@ -225,4 +225,7 @@ scratch/
 # omd-skills installer state
 .ompd/
 
+# Superpowers local state
+.superpowers/
+
 .DS_Store

@@ -258,22 +258,26 @@ Testing out-of-hunk.
     payload_json = json.loads(
         (tmp_path / "review_payload.json").read_text(encoding="utf-8")
     )
-    # Only the in-hunk finding is kept as an inline comment
-    assert len(payload_json["comments"]) == 1
+    # Both findings are inline: in-hunk on line 15, out-of-hunk anchored to first diff line (10)
+    assert len(payload_json["comments"]) == 2
     assert payload_json["comments"][0]["line"] == 15
+    relocated = payload_json["comments"][1]
+    assert relocated["path"] == "src/core.cpp"
+    assert relocated["line"] == 10
+    assert "<details>" in relocated["body"]
+    assert (
+        "<summary><b>[P2 - Moderate] Out-of-Hunk Finding</b> (<code>src/core.cpp:250</code>)</summary>"
+        in relocated["body"]
+    )
+    assert "</details>" in relocated["body"]
+    assert "`src/core.cpp:250`" in relocated["body"]
     # The top-level body is written to review_payload_body.md for copy-paste submission
     assert "body" not in payload_json
     body_path = tmp_path / "review_payload_body.md"
     assert data["review_body_path"] == str(body_path.resolve())
     body_md = body_path.read_text(encoding="utf-8")
-    assert "### File-Level & Out-of-Diff Findings" in body_md
-    assert "<details>" in body_md
-    assert (
-        "<summary><b>[P2 - Moderate] Out-of-Hunk Finding</b> (<code>src/core.cpp:250</code>)</summary>"
-        in body_md
-    )
-    assert "</details>" in body_md
-    assert "`src/core.cpp:250`" in body_md
+    assert "File-Level &amp; Out-of-Diff Findings" not in body_md
+    assert "### File-Level & Out-of-Diff Findings" not in body_md
 
 
 @pytest.mark.asyncio
@@ -387,8 +391,12 @@ async def test_record_review_comments_extracts_model_attribution_and_summary(
         """# Pull Request Review: [ufs-community/CATChem#777]
 
 ## 1. Executive Summary & Verdict
+
+### Overview
+This PR hardens the core module with clear boundaries and solid tests.
+
 - **Verdict**: REQUEST CHANGES
-- **AI Model & Vendor**: Google DeepMind / Gemini (Thinking Effort: Medium)
+- **SI Model & Vendor**: Google DeepMind / Gemini (Thinking Effort: Medium)
 
 ## 5. Detailed Findings & Machine-Applicable Suggestions
 
@@ -417,8 +425,128 @@ async def test_record_review_comments_extracts_model_attribution_and_summary(
     assert data["review_body_path"] is not None
     body_md = Path(data["review_body_path"]).read_text(encoding="utf-8")
     assert (
-        "AI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)"
+        "SI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)"
         in body_md
     )
-    assert "### Executive Summary" in body_md
-    assert "- **Verdict**: REQUEST CHANGES" in body_md
+    assert (
+        "<details>\n"
+        "<summary><b>Overview</b></summary>\n\n"
+        "This PR hardens the core module with clear boundaries and solid tests.\n\n"
+        "- **Verdict**: REQUEST CHANGES\n\n"
+        "</details>"
+    ) in body_md
+    assert "### Overview" not in body_md
+    assert "### Executive Summary" not in body_md
+    assert "#### Overview" not in body_md
+
+
+@pytest.mark.asyncio
+async def test_record_review_comments_extracts_submodule_ci_status(
+    mcp_app: FastMCP, tmp_path: Path
+) -> None:
+    md_path = tmp_path / "review-with-submodules.md"
+    md_path.write_text(
+        """# Pull Request Review: [ufs-community/CATChem#888]
+
+## 1. Executive Summary & Verdict
+- **Verdict**: COMMENT
+- **SI Model & Vendor**: Google DeepMind / Gemini (Thinking Effort: Medium)
+
+## 3. GitHub Actions CI Checks & Test Coverage/Gating Analysis
+
+### Updated Submodule CI Status
+
+| Submodule (Depth) | Repo | Hash Update | CI Running? | CI Status Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| `src/cece` (L1) | `ufs-community/CECE` | `1a2b3c4..9f8e7d6` | Yes (`1` running) | `RUNNING` — 1 in progress, 2 passed |
+| `src/cece/extern/helm` (L2) | `NOAA-EMC/HELM` | `abc1234..def5678` | No | `PASSED` — 4/4 checks passed |
+
+## 5. Detailed Findings & Machine-Applicable Suggestions
+
+### [P2] Sample Finding
+- **Location**: `src/core.cpp:12`
+- **Problem**: Test problem.
+""",
+        encoding="utf-8",
+    )
+    sample_diff = """diff --git a/src/core.cpp b/src/core.cpp
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -10,5 +10,5 @@
+ int a = 1;
+"""
+    res = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CATChem",
+            "pr_number": 888,
+            "review_file_path": str(md_path),
+            "diff_text": sample_diff,
+        },
+    )
+    data = json.loads(_tool_text(res))
+    assert data["review_body_path"] is not None
+    body_md = Path(data["review_body_path"]).read_text(encoding="utf-8")
+    assert "<details>\n<summary><b>Updated Submodule CI Status</b></summary>" in body_md
+    assert "### Updated Submodule CI Status" not in body_md
+    assert "`src/cece` (L1)" in body_md
+    assert "`src/cece/extern/helm` (L2)" in body_md
+
+
+@pytest.mark.asyncio
+async def test_record_review_comments_extracts_and_renders_haiku_above_overview(
+    mcp_app: FastMCP, tmp_path: Path
+) -> None:
+    md_path = tmp_path / "review-with-haiku.md"
+    md_path.write_text(
+        """# Pull Request Review: [ufs-community/CECE#208]
+
+## 1. Executive Summary & Verdict
+
+### Haiku
+> *Ocean winds arise,*
+> *Sulfur drifts into the sky,*
+> *Clean flux meets the sea.*
+
+### Overview
+This PR adds native Kokkos GOCART2G DMS emissions.
+
+- **Verdict**: REQUEST CHANGES
+- **SI Model & Vendor**: Google / Gemini 4 Neon (Thinking Effort: Medium)
+
+## 5. Detailed Findings & Machine-Applicable Suggestions
+
+### [P1] Sample Finding
+- **Location**: `src/core.cpp:12`
+- **Problem**: Test problem.
+""",
+        encoding="utf-8",
+    )
+    sample_diff = """diff --git a/src/core.cpp b/src/core.cpp
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -10,5 +10,5 @@
+ int a = 1;
+"""
+    res = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CECE",
+            "pr_number": 208,
+            "review_file_path": str(md_path),
+            "diff_text": sample_diff,
+        },
+    )
+    data = json.loads(_tool_text(res))
+    assert data["review_body_path"] is not None
+    body_md = Path(data["review_body_path"]).read_text(encoding="utf-8")
+    expected_haiku = (
+        "> *Ocean winds arise,*\n"
+        "> *Sulfur drifts into the sky,*\n"
+        "> *Clean flux meets the sea.*"
+    )
+    assert expected_haiku in body_md
+    assert body_md.index(expected_haiku) < body_md.index(
+        "<details>\n<summary><b>Overview</b></summary>"
+    )
+    assert "### Haiku" not in body_md

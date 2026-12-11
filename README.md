@@ -39,6 +39,7 @@ Configured in [`config/repositories.yaml`](file:///Users/bkoziol/sandbox/git-ben
 - `ufs-community/ufs-chem-container`: Containerized build and run environments for UFS-Chem
 - `benkozi/ufs-chem-assay`: Benchmarking and validation harnesses
 - `noaa-emc/HELM`: Atmospheric composition and air quality modeling tools
+- `ufs-community/ufs-ci-tools`: Reusable GitHub Actions workflows, utility scripts, and automation templates for the UFS community
 
 ---
 
@@ -246,7 +247,7 @@ GH_TOKEN="github_pat_..." gh api \
 > [!NOTE]
 > **One Pending Review per PR Limit & Diff-Hunk Validation**:
 > - GitHub allows at most **one** `PENDING` review per user per PR at a time. If you already have an open pending review on the PR, either submit/discard it in the GitHub **Files changed** tab first, or delete the pending draft via `gh api`.
-> - If `diff_text` is passed to `record_review_comments` (or `build_pending_review_payload`), any finding targeting a file or line range outside the PR's right-side diff hunks is automatically moved into the top-level pending review summary `body` (`### File-Level & Out-of-Diff Findings`) so GitHub never rejects the `POST` with `HTTP 422 (PullRequestReviewComment.line must be part of the diff)`.
+> - If `diff_text` is passed to `record_review_comments` (or `build_pending_review_payload`), any file-level or out-of-diff finding is anchored to the first available right-side diff line of its modified file (or the first modified file in the PR diff for unmodified/PR-wide findings), aggregated into at most one inline comment per anchor line with visible titles and collapsed `<details>` bodies (and any ` ```suggestion ` fences demoted to plain code blocks) so GitHub never rejects the `POST` with `HTTP 422 (PullRequestReviewComment.line must be part of the diff)`. Only when no right-side diff hunks exist do those findings fall back to `File-Level & Out-of-Diff Findings` in `review_payload_body.md`.
 
 ---
 
