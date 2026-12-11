@@ -68,6 +68,10 @@ class LocalReviewCommentInput(BaseModel):
     body: str = Field(
         description="Markdown text of the review comment explaining the issue, rationale, and recommendation"
     )
+    summary: str | None = Field(
+        default=None,
+        description="Optional human-friendly 1-3 sentence summary rendered above the collapsible Detail block in GitHub inline comments",
+    )
     category: ReviewCategory = Field(
         default=ReviewCategory.CORRECTNESS,
         description="Review taxonomy category (e.g. physics_chemistry, over_engineering, style_standards, performance)",
@@ -297,16 +301,35 @@ def parse_review_markdown_findings(
             start_line = None
             line = first_line
 
+        summary_match = re.search(
+            r"^\s*-\s*\*\*Summary\*\*:\s*(.+?)(?=\n\s*(?:-\s*\*\*|\*\*|```|\n)|\Z)",
+            content,
+            flags=re.MULTILINE | re.DOTALL | re.IGNORECASE,
+        )
+        summary = (
+            re.sub(r"\s+", " ", summary_match.group(1)).strip()
+            if summary_match
+            else None
+        )
+
+        cleaned_content = re.sub(
+            r"^\s*-\s*\*\*Summary\*\*:\s*.+?(?=\n\s*(?:-\s*\*\*|\*\*|```|\n)|\Z)\n?",
+            "",
+            content,
+            flags=re.MULTILINE | re.DOTALL | re.IGNORECASE,
+        )
         cleaned_content = re.sub(
             r"^\s*- \*\*(?:Recommended Post Location|Tag)\*\*:[^\n]*\n?",
             "",
-            content,
+            cleaned_content,
             flags=re.MULTILINE,
         )
         cleaned_content = re.sub(r"\n+---\s*\Z", "", cleaned_content).strip()
 
-        sugg_match = re.search(r"```suggestion\n(.*?)\n```", cleaned_content, re.DOTALL)
-        suggested_change = sugg_match.group(1) if sugg_match else None
+        sugg_match = re.search(
+            r"(`{3,})suggestion\n(.*?)\n\1", cleaned_content, re.DOTALL
+        )
+        suggested_change = sugg_match.group(2) if sugg_match else None
 
         category = _infer_finding_category(title, cleaned_content)
         lang = detect_language(path)
@@ -318,6 +341,7 @@ def parse_review_markdown_findings(
                 line=line,
                 start_line=start_line,
                 body=body,
+                summary=summary,
                 category=category,
                 severity=severity,
                 language=lang,
@@ -365,6 +389,85 @@ def _first_diff_anchor(
         if hunks:
             return (path, hunks[0][0])
     return None
+
+
+_SUGGESTION_BLOCK_RE = re.compile(
+    r"(?m)^([ \t]*(`{3,})suggestion\b[^\n]*\n.*?\n[ \t]*\2)[ \t]*$",
+    re.DOTALL,
+)
+
+
+def _normalize_comment_summary(summary: str | None, max_sentences: int = 3) -> str:
+    """Normalize a friendly inline comment summary to at most ``max_sentences`` sentences."""
+    if not summary:
+        return ""
+    text = re.sub(r"\s+", " ", summary).strip()
+    if text.startswith(("- ", "* ")):
+        text = text[2:].strip()
+    if not text:
+        return ""
+
+    # Split into at most max_sentences while ignoring punctuation inside backticks.
+    in_code = False
+    sentence_ends: list[int] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            in_code = not in_code
+        elif not in_code and ch in ".!?":
+            next_i = i + 1
+            while next_i < n and text[next_i] in "\"')]}":
+                next_i += 1
+            if next_i == n or text[next_i].isspace():
+                sentence_ends.append(next_i)
+                if len(sentence_ends) == max_sentences:
+                    return text[:next_i].strip()
+        i += 1
+    return text
+
+
+def _format_friendly_inline_body(
+    comment: LocalReviewCommentInput, rendered_text: str
+) -> str:
+    """Render a friendly 1-3 sentence summary above a collapsed Detail block when summary is set.
+
+    Any GitHub ``suggestion`` fenced blocks are kept outside ``<details>`` so the
+    one-click Commit suggestion button remains immediately accessible.
+    """
+    clean_summary = _normalize_comment_summary(comment.summary, max_sentences=3)
+    if not clean_summary or "<summary><b>Detail</b></summary>" in rendered_text:
+        return rendered_text
+
+    badge = f"**[{comment.severity.value} - {comment.severity.label}]**"
+    if re.match(
+        rf"^\*\*\[{re.escape(comment.severity.value)}\b",
+        clean_summary,
+    ):
+        header_summary = clean_summary
+    else:
+        header_summary = f"{badge} {clean_summary}"
+
+    suggestion_blocks: list[str] = []
+
+    def _extract_suggestion(match: re.Match[str]) -> str:
+        suggestion_blocks.append(match.group(1).strip())
+        return ""
+
+    detail_body = _SUGGESTION_BLOCK_RE.sub(_extract_suggestion, rendered_text)
+    detail_body = re.sub(r"\n{3,}", "\n\n", detail_body).strip()
+
+    parts = [header_summary]
+    if detail_body:
+        parts.append(
+            "<details>\n"
+            "<summary><b>Detail</b></summary>\n\n"
+            f"{detail_body}\n\n"
+            "</details>"
+        )
+    parts.extend(suggestion_blocks)
+    return "\n\n".join(parts)
 
 
 def _demote_suggestion_fences(text: str) -> str:
@@ -694,10 +797,11 @@ def build_pending_review_payload(
             suggested_change=c.suggested_change,
         )
         rendered_text = temp_comment.rendered_body()
+        friendly_rendered = _format_friendly_inline_body(c, rendered_text)
         inline_body = (
-            rendered_text
-            if "ufs-chem-pr-review-mcp" in rendered_text
-            else f"{rendered_text.rstrip()}{inline_footer}"
+            friendly_rendered
+            if "ufs-chem-pr-review-mcp" in friendly_rendered
+            else f"{friendly_rendered.rstrip()}{inline_footer}"
         )
 
         if c.line is None or c.path == "unknown":
