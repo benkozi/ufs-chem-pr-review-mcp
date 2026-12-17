@@ -15,6 +15,12 @@ from ufs_chem_pr_review_mcp.models.github import (
     GitHubReviewPayload,
 )
 
+# Maximum number of lines highlighted by a GitHub multi-line inline comment
+# when the comment does not include a 1-click ``suggestion`` block.
+MAX_INLINE_SELECTION_LINES = 10
+
+_SUGGESTION_FENCE_RE = re.compile(r"(?im)^[ \t]*`{3,}[ \t]*suggestion\b[^\n]*$")
+
 
 class FindingSeverity(str, Enum):
     """Review finding severity levels matching review-pr skill standard."""
@@ -746,6 +752,7 @@ def build_pending_review_payload(
     overview: str | None = None,
     executive_summary: list[str] | str | None = None,
     submodule_ci_report: str | None = None,
+    max_selection_lines: int = MAX_INLINE_SELECTION_LINES,
 ) -> GitHubReviewPayload:
     """Build a pending-only GitHubReviewPayload (no event field) from review findings.
 
@@ -814,24 +821,48 @@ def build_pending_review_payload(
             if (c.start_line is not None and c.start_line < c.line)
             else None
         )
+        end_line = c.line
+        has_suggestion = c.suggested_change is not None or bool(
+            _SUGGESTION_FENCE_RE.search(rendered_text)
+        )
+        if (
+            s_line is not None
+            and not has_suggestion
+            and max_selection_lines >= 1
+            and (end_line - s_line + 1) > max_selection_lines
+        ):
+            end_line = s_line + max_selection_lines - 1
+            if end_line == s_line:
+                s_line = None
 
         if has_diff_filter:
             file_hunks = diff_ranges.get(c.path, [])
-            eff_start = s_line if s_line is not None else c.line
-            if _range_in_hunks(eff_start, c.line, file_hunks):
+            eff_start = s_line if s_line is not None else end_line
+            if _range_in_hunks(eff_start, end_line, file_hunks):
                 inline_comments.append(
                     GitHubInlineComment(
                         path=c.path,
-                        line=c.line,
+                        line=end_line,
                         side="RIGHT",
                         start_line=s_line,
                         start_side="RIGHT" if s_line is not None else None,
                         body=inline_body,
                     )
                 )
-            elif c.suggested_change is None and _range_in_hunks(
-                c.line, c.line, file_hunks
+            elif (
+                not has_suggestion
+                and s_line is not None
+                and _range_in_hunks(s_line, s_line, file_hunks)
             ):
+                inline_comments.append(
+                    GitHubInlineComment(
+                        path=c.path,
+                        line=s_line,
+                        side="RIGHT",
+                        body=inline_body,
+                    )
+                )
+            elif not has_suggestion and _range_in_hunks(c.line, c.line, file_hunks):
                 inline_comments.append(
                     GitHubInlineComment(
                         path=c.path,
@@ -842,8 +873,8 @@ def build_pending_review_payload(
                 )
             else:
                 loc_str = (
-                    f"{c.path}:{s_line}-{c.line}"
-                    if s_line is not None
+                    f"{c.path}:{c.start_line}-{c.line}"
+                    if (c.start_line is not None and c.start_line < c.line)
                     else f"{c.path}:{c.line}"
                 )
                 _record_relocated(c.path, loc_str, rendered_text)
@@ -851,7 +882,7 @@ def build_pending_review_payload(
             inline_comments.append(
                 GitHubInlineComment(
                     path=c.path,
-                    line=c.line,
+                    line=end_line,
                     side="RIGHT",
                     start_line=s_line,
                     start_side="RIGHT" if s_line is not None else None,

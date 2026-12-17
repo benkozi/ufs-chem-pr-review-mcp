@@ -982,3 +982,82 @@ def test_friendly_summary_edge_cases_and_haiku_submodule_normalization() -> None
     # Empty submodule CI status section returns None
     md_empty_sub = "### Updated Submodule CI Status\n\n## 4. Next\n"
     assert parse_review_submodule_ci_status(md_empty_sub) is None
+
+
+def test_multiline_selection_clamped_to_max_10_lines_preserving_suggestions() -> None:
+    diff_text = """diff --git a/scripts/baseline.sh b/scripts/baseline.sh
+--- /dev/null
++++ b/scripts/baseline.sh
+@@ -0,0 +1,166 @@
++#!/bin/bash
+diff --git a/src/example.py b/src/example.py
+--- a/src/example.py
++++ b/src/example.py
+@@ -1,5 +1,20 @@
++line1
+diff --git a/src/short_hunk.py b/src/short_hunk.py
+--- a/src/short_hunk.py
++++ b/src/short_hunk.py
+@@ -1,4 +1,4 @@
++a = 1
+@@ -20,3 +20,3 @@
++b = 2
+"""
+    comments = [
+        # 166-line non-suggestion comment -> clamped from top to 1..10
+        LocalReviewCommentInput(
+            path="scripts/baseline.sh",
+            start_line=1,
+            line=166,
+            severity=FindingSeverity.P2_MODERATE,
+            body="Delete obsolete baseline script.",
+        ),
+        # Exactly 10 lines -> preserved as 1..10
+        LocalReviewCommentInput(
+            path="src/example.py",
+            start_line=1,
+            line=10,
+            severity=FindingSeverity.P2_MODERATE,
+            body="Ten-line range stays intact.",
+        ),
+        # 14-line comment WITH suggestion block -> NOT clamped so 1-click commit stays valid
+        LocalReviewCommentInput(
+            path="src/example.py",
+            start_line=1,
+            line=14,
+            severity=FindingSeverity.P1_MAJOR,
+            body="Replace 14-line block.",
+            suggested_change="clean_call()",
+        ),
+        # Multi-line spanning across split hunks where clamped 1..10 exceeds hunk 1..4 -> single line at start_line=1
+        LocalReviewCommentInput(
+            path="src/short_hunk.py",
+            start_line=1,
+            line=21,
+            severity=FindingSeverity.P2_MODERATE,
+            body="Split-hunk range falls back to start_line.",
+        ),
+    ]
+    payload = build_pending_review_payload(
+        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+    )
+    assert len(payload.comments) == 4
+
+    c0, c1, c2, c3 = payload.comments
+    assert (c0.start_line, c0.line) == (1, 10)
+    assert (c1.start_line, c1.line) == (1, 10)
+    assert (c2.start_line, c2.line) == (1, 14)
+    assert (c3.start_line, c3.line) == (None, 1)
+
+    # max_selection_lines=1 collapses multi-line non-suggestion comments to a single line at start_line
+    single_line_payload = build_pending_review_payload(
+        [comments[0]],
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        max_selection_lines=1,
+    )
+    assert len(single_line_payload.comments) == 1
+    assert (
+        single_line_payload.comments[0].start_line,
+        single_line_payload.comments[0].line,
+    ) == (None, 1)
