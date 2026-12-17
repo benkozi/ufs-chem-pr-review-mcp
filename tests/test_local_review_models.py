@@ -1048,3 +1048,16 @@ diff --git a/src/short_hunk.py b/src/short_hunk.py
     assert (c1.start_line, c1.line) == (1, 10)
     assert (c2.start_line, c2.line) == (1, 14)
     assert (c3.start_line, c3.line) == (None, 1)
+
+    # max_selection_lines=1 collapses multi-line non-suggestion comments to a single line at start_line
+    single_line_payload = build_pending_review_payload(
+        [comments[0]],
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        max_selection_lines=1,
+    )
+    assert len(single_line_payload.comments) == 1
+    assert (
+        single_line_payload.comments[0].start_line,
+        single_line_payload.comments[0].line,
+    ) == (None, 1)
