@@ -4,14 +4,69 @@ import argparse
 import sys
 from pathlib import Path
 
-from ufs_chem_pr_review_mcp.config import Settings, load_repositories_config
+from ufs_chem_pr_review_mcp.config import (
+    RepoConfig,
+    Settings,
+    load_repositories_config,
+)
 from ufs_chem_pr_review_mcp.db.pruning import prune_database
 from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
 from ufs_chem_pr_review_mcp.ingest.client import GitHubClient, resolve_github_token
 from ufs_chem_pr_review_mcp.ingest.syncer import sync_repository
 from ufs_chem_pr_review_mcp.logs import configure_logging, get_logger
+from ufs_chem_pr_review_mcp.models.common import RepoTier
 
 logger = get_logger("cli.sync")
+
+
+def select_repositories(
+    repositories: list[RepoConfig],
+    *,
+    repos: list[str] | None = None,
+    groups: list[str] | None = None,
+    with_groups: list[str] | None = None,
+    tiers: list[str] | None = None,
+    include_disabled: bool = False,
+) -> list[RepoConfig]:
+    """Select repositories to sync while enforcing the enabled-by-default guardrail."""
+    repo_allow = {r.lower() for r in (repos or [])}
+    group_allow = {g.lower() for g in (groups or [])}
+    with_group_allow = {g.lower() for g in (with_groups or [])}
+    tier_allow = {t.lower() for t in (tiers or [])}
+
+    available_groups = sorted({r.group for r in repositories if r.group is not None})
+    requested_groups = group_allow | with_group_allow
+    if requested_groups:
+        known_lower = {g.lower() for g in available_groups}
+        unknown = sorted(requested_groups - known_lower)
+        if unknown:
+            logger.warning(
+                "Unknown repository group(s): %s. Available groups: %s",
+                ", ".join(unknown),
+                ", ".join(available_groups) or "(none)",
+            )
+
+    has_explicit_allowlist = bool(repo_allow or group_allow or tier_allow)
+    selected: list[RepoConfig] = []
+    for r in repositories:
+        r_group = r.group.lower() if r.group else ""
+        if include_disabled:
+            selected.append(r)
+        elif has_explicit_allowlist:
+            if (
+                r.name.lower() in repo_allow
+                or (r_group and r_group in group_allow)
+                or r.tier.value.lower() in tier_allow
+                or (with_group_allow and (r.enabled or r_group in with_group_allow))
+            ):
+                selected.append(r)
+        elif with_group_allow:
+            if r.enabled or (r_group and r_group in with_group_allow):
+                selected.append(r)
+        elif r.enabled:
+            selected.append(r)
+
+    return selected
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,9 +98,83 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--repo",
-        type=str,
+        action="append",
         default=None,
-        help="Specific repository name to sync (e.g. ufs-community/CATChem).",
+        help="Specific repository name to sync (repeatable, case-insensitive; overrides enabled: false).",
+    )
+    parser.add_argument(
+        "--group",
+        action="append",
+        default=None,
+        help="Sync only repositories belonging to this opt-in group (repeatable, e.g. --group ufs-weather-model).",
+    )
+    parser.add_argument(
+        "--with-group",
+        action="append",
+        default=None,
+        help="Sync default enabled repositories plus this opt-in group (repeatable, e.g. --with-group ufs-weather-model).",
+    )
+    parser.add_argument(
+        "--tier",
+        action="append",
+        choices=[t.value for t in RepoTier],
+        default=None,
+        help="Sync repositories in the specified tier (repeatable; overrides enabled: false).",
+    )
+    parser.add_argument(
+        "--include-disabled",
+        action="store_true",
+        default=False,
+        help="Include all configured repositories regardless of enabled: false.",
+    )
+    parser.add_argument(
+        "--max-prs",
+        type=int,
+        default=None,
+        help="Maximum number of pull requests to sync per repository.",
+    )
+    diff_group = parser.add_mutually_exclusive_group()
+    diff_group.add_argument(
+        "--skip-followup-diffs",
+        action="store_true",
+        default=False,
+        help="Skip commit diff follow-up tracking for all selected repositories.",
+    )
+    diff_group.add_argument(
+        "--with-followup-diffs",
+        action="store_true",
+        default=False,
+        help="Force commit diff follow-up tracking even for adjacent/ecosystem repositories.",
+    )
+    parser.add_argument(
+        "--full-resync",
+        action="store_true",
+        default=False,
+        help="Bypass incremental updated_at short-circuiting and re-sync all PRs within --max-prs.",
+    )
+    parser.add_argument(
+        "--request-delay",
+        type=float,
+        default=0.2,
+        help="Polite delay in seconds between consecutive GitHub API requests (default: 0.2).",
+    )
+    parser.add_argument(
+        "--rate-limit-reserve",
+        type=int,
+        default=500,
+        help="Proactive X-RateLimit-Remaining floor before slowing/waiting for reset (default: 500).",
+    )
+    parser.add_argument(
+        "--max-requests-per-hour",
+        type=int,
+        default=None,
+        help="Optional self-imposed hourly request ceiling (e.g. 400) for ultra-polite backfills.",
+    )
+    parser.add_argument(
+        "--fail-on-rate-limit",
+        action="store_true",
+        default=False,
+        help="Exit immediately on rate-limit exhaustion instead of waiting for reset.",
     )
     parser.add_argument(
         "--token",
@@ -131,14 +260,36 @@ def main(argv: list[str] | None = None) -> int:
         db = ReviewDatabase(db_path, create_if_missing=False)
         db.init_schema()
 
-    client = GitHubClient(token=token)
+    client = GitHubClient(
+        token=token,
+        request_delay=args.request_delay,
+        rate_limit_reserve=args.rate_limit_reserve,
+        max_requests_per_hour=args.max_requests_per_hour,
+        wait_on_rate_limit=not args.fail_on_rate_limit,
+    )
+
+    skip_diffs_override: bool | None = None
+    if args.skip_followup_diffs:
+        skip_diffs_override = True
+    elif args.with_followup_diffs:
+        skip_diffs_override = False
 
     try:
-        repos_to_sync = [
-            r
-            for r in repo_file.repositories
-            if r.enabled and (args.repo is None or r.name == args.repo)
-        ]
+        repos_to_sync = select_repositories(
+            repo_file.repositories,
+            repos=args.repo,
+            groups=args.group,
+            with_groups=args.with_group,
+            tiers=args.tier,
+            include_disabled=args.include_disabled,
+        )
+        skipped_disabled = len(repo_file.repositories) - len(repos_to_sync)
+        logger.info(
+            "Selected %d repository(ies) to sync (%d skipped): %s",
+            len(repos_to_sync),
+            skipped_disabled,
+            ", ".join(r.name for r in repos_to_sync) or "(none)",
+        )
 
         if not repos_to_sync:
             logger.warning("No matching repositories found to sync.")
@@ -151,6 +302,12 @@ def main(argv: list[str] | None = None) -> int:
                     repo_name=r.name,
                     repo_url=r.url,
                     default_branch=r.default_branch,
+                    domain=r.domain,
+                    tier=r.tier,
+                    base_weight=r.weight,
+                    max_prs=args.max_prs,
+                    skip_followup_diffs=skip_diffs_override,
+                    full_resync=args.full_resync,
                 )
             except Exception as e:
                 logger.error(f"Failed to sync repository {r.name}: {e}")

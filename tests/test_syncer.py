@@ -1,4 +1,5 @@
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,14 @@ from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
 from ufs_chem_pr_review_mcp.ingest.client import (
     GitHubApiError,
     GitHubClient,
+    GitHubRateLimitError,
     resolve_github_token,
 )
-from ufs_chem_pr_review_mcp.ingest.syncer import sync_repository
+from ufs_chem_pr_review_mcp.ingest.syncer import (
+    _extract_pr_number_from_url,
+    sync_repository,
+)
+from ufs_chem_pr_review_mcp.models.common import RepoDomain, RepoTier
 
 
 @respx.mock
@@ -165,14 +171,15 @@ def test_sync_repository_end_to_end(tmp_db_path: Path) -> None:
         ]
     )
 
-    # Mock comments
+    # Mock bulk repo comments
     respx.get(
-        "https://api.github.com/repos/ufs-community/CATChem/pulls/10/comments"
+        "https://api.github.com/repos/ufs-community/CATChem/pulls/comments"
     ).respond(
         json=[
             {
                 "id": 999,
                 "node_id": "PRRC_999",
+                "pull_request_url": "https://api.github.com/repos/ufs-community/CATChem/pulls/10",
                 "user": {"login": "reviewer_user"},
                 "author_association": "MEMBER",
                 "body": "Missing molecular weight normalization in ppm to kg/kg conversion",
@@ -281,9 +288,7 @@ def test_sync_repository_no_comments(tmp_db_path: Path) -> None:
             }
         ]
     )
-    respx.get("https://api.github.com/repos/test/repo/pulls/1/comments").respond(
-        json=[]
-    )
+    respx.get("https://api.github.com/repos/test/repo/pulls/comments").respond(json=[])
 
     synced = sync_repository(client, db, "test/repo", "https://github.com/test/repo")
     assert synced == 0
@@ -310,11 +315,12 @@ def test_sync_repository_commit_detail_failure(tmp_db_path: Path) -> None:
             }
         ]
     )
-    respx.get("https://api.github.com/repos/test/repo/pulls/5/comments").respond(
+    respx.get("https://api.github.com/repos/test/repo/pulls/comments").respond(
         json=[
             {
                 "id": 101,
                 "node_id": "C101",
+                "pull_request_url": "https://api.github.com/repos/test/repo/pulls/5",
                 "user": {"login": "rev"},
                 "author_association": "MEMBER",
                 "body": "Fix this",
@@ -416,3 +422,409 @@ def test_resolve_github_token_no_gh_binary(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setattr("shutil.which", lambda cmd: None)
     assert resolve_github_token() is None
+
+
+def test_extract_pr_number_from_url() -> None:
+    assert (
+        _extract_pr_number_from_url(
+            "https://api.github.com/repos/ufs-community/ufs-weather-model/pulls/3472"
+        )
+        == 3472
+    )
+    assert _extract_pr_number_from_url(None) is None
+    assert _extract_pr_number_from_url("https://api.github.com/invalid") is None
+
+
+@respx.mock
+def test_github_client_pagination_max_items_and_pacing() -> None:
+    sleeps: list[float] = []
+    client = GitHubClient(
+        token="tok",
+        request_delay=0.2,
+        max_requests_per_hour=400,
+        sleep_fn=sleeps.append,
+    )
+    respx.get(
+        "https://api.github.com/repos/test/repo/pulls",
+        params={
+            "state": "all",
+            "sort": "updated",
+            "direction": "desc",
+            "per_page": 100,
+        },
+    ).respond(
+        json=[{"number": 1}, {"number": 2}],
+        headers={
+            "Link": '<https://api.github.com/repos/test/repo/pulls?page=2>; rel="next"',
+            "X-RateLimit-Remaining": "4500",
+        },
+    )
+    respx.get("https://api.github.com/repos/test/repo/pulls?page=2").respond(
+        json=[{"number": 3}, {"number": 4}],
+        headers={"X-RateLimit-Remaining": "4499"},
+    )
+    prs = client.get_pull_requests("test/repo", max_items=3)
+    assert [p["number"] for p in prs] == [1, 2, 3]
+    # Second request should have slept 3600/400 = 9.0s
+    assert sleeps == [9.0]
+
+
+@respx.mock
+def test_github_client_reserve_floor_wait_and_fail() -> None:
+    sleeps: list[float] = []
+    # Wait mode: sleeps in 30s chunks until reset + 5s
+    wait_client = GitHubClient(
+        token="tok",
+        rate_limit_reserve=500,
+        wait_on_rate_limit=True,
+        sleep_fn=sleeps.append,
+        now_fn=lambda: 1000.0,
+    )
+    respx.get("https://api.github.com/repos/test/repo/pulls").respond(
+        json=[],
+        headers={"X-RateLimit-Remaining": "500", "X-RateLimit-Reset": "1065"},
+    )
+    assert wait_client.get_pull_requests("test/repo") == []
+    # 1065 - 1000 + 5 = 70s -> chunks [30.0, 30.0, 10.0]
+    assert sleeps == [30.0, 30.0, 10.0]
+
+    # Fail-fast mode: raises GitHubRateLimitError
+    fail_client = GitHubClient(
+        token="tok",
+        rate_limit_reserve=500,
+        wait_on_rate_limit=False,
+        sleep_fn=sleeps.append,
+        now_fn=lambda: 1000.0,
+    )
+    with pytest.raises(GitHubRateLimitError) as exc_info:
+        fail_client.get_pull_requests("test/repo")
+    assert exc_info.value.reset_at == 1065.0
+
+
+@respx.mock
+def test_github_client_invalid_rate_limit_headers_ignored() -> None:
+    client = GitHubClient(token="tok")
+    respx.get("https://api.github.com/repos/test/repo/pulls").respond(
+        json=[],
+        headers={"X-RateLimit-Remaining": "not_an_int"},
+    )
+    assert client.get_pull_requests("test/repo") == []
+
+    respx.get("https://api.github.com/repos/test/repo/pulls/1/comments").respond(
+        json=[],
+        headers={"X-RateLimit-Remaining": "900", "X-RateLimit-Reset": "bad_float"},
+    )
+    assert client.get_pr_comments("test/repo", 1) == []
+
+
+@respx.mock
+def test_github_client_secondary_rate_limit_retry_and_primary_reset() -> None:
+    sleeps: list[float] = []
+    client = GitHubClient(
+        token="tok",
+        max_retries=2,
+        max_retry_wait_seconds=120.0,
+        sleep_fn=sleeps.append,
+        now_fn=lambda: 1000.0,
+    )
+    route = respx.get("https://api.github.com/repos/test/repo/pulls")
+    route.side_effect = [
+        respx.MockResponse(
+            status_code=429,
+            headers={"Retry-After": "20"},
+            text="You have exceeded a secondary rate limit",
+        ),
+        respx.MockResponse(
+            status_code=403,
+            headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1010"},
+            text="API rate limit exceeded",
+        ),
+        respx.MockResponse(status_code=200, json=[{"number": 7}]),
+    ]
+    prs = client.get_pull_requests("test/repo")
+    assert prs == [{"number": 7}]
+    # First retry: Retry-After=20s; second retry: (1010-1000)+5 = 15s
+    assert sleeps == [20.0, 15.0]
+
+    # Invalid Retry-After header falls back to exponential backoff
+    sleeps.clear()
+    route2 = respx.get("https://api.github.com/repos/test/repo/pulls/comments")
+    route2.side_effect = [
+        respx.MockResponse(
+            status_code=403,
+            headers={"Retry-After": "invalid"},
+            text="secondary rate limit",
+        ),
+        respx.MockResponse(status_code=200, json=[]),
+    ]
+    assert (
+        client.get_repo_pull_comments("test/repo", since="2026-01-01T00:00:00Z") == []
+    )
+    assert sleeps == [15.0]
+
+
+@respx.mock
+def test_github_client_check_response_rate_limit_direct() -> None:
+    # Exercise _check_response rate-limit branch directly (used by non-_get methods like POST)
+    client = GitHubClient(token="tok")
+    respx.get("https://api.github.com/repos/test/repo").respond(
+        status_code=403, text="API rate limit exceeded"
+    )
+    with pytest.raises(GitHubRateLimitError):
+        client.get_repo_info("test/repo")
+
+
+@respx.mock
+def test_sync_repository_incremental_early_stop_and_bulk_skip(
+    tmp_db_path: Path,
+) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok")
+
+    # Seed repo with 6 closed PRs and a last_synced_at
+    db.upsert_repository(
+        "ufs-community/ufs-weather-model",
+        "https://github.com/ufs-community/ufs-weather-model",
+        "develop",
+        domain=RepoDomain.COUPLING,
+        tier=RepoTier.ECOSYSTEM,
+    )
+    t_old = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    for pr_num in range(1, 7):
+        db.upsert_pull_request(
+            "ufs-community/ufs-weather-model",
+            pr_num,
+            f"PR {pr_num}",
+            "dev",
+            "closed",
+            "b",
+            "h",
+            t_old,
+            t_old,
+        )
+    db.update_repo_synced_at(
+        "ufs-community/ufs-weather-model",
+        datetime(2026, 10, 2, tzinfo=timezone.utc),
+    )
+
+    # Return 6 unchanged closed PRs -> should early-stop at 5th unchanged PR
+    respx.get(
+        "https://api.github.com/repos/ufs-community/ufs-weather-model/pulls"
+    ).respond(
+        json=[
+            {
+                "number": pr_num,
+                "title": f"PR {pr_num}",
+                "user": {"login": "dev"},
+                "state": "closed",
+                "base": {"sha": "b"},
+                "head": {"sha": "h"},
+                "created_at": "2026-10-01T00:00:00Z",
+                "updated_at": "2026-10-01T00:00:00Z",
+                "merged_at": None,
+            }
+            for pr_num in range(6, 0, -1)
+        ]
+    )
+    # Bulk comments include one for unsynced PR #999 (skipped) and one for PR #1
+    respx.get(
+        "https://api.github.com/repos/ufs-community/ufs-weather-model/pulls/comments"
+    ).respond(
+        json=[
+            {
+                "id": 1,
+                "node_id": "C_UNSYNCED",
+                "pull_request_url": "https://api.github.com/repos/ufs-community/ufs-weather-model/pulls/999",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Ignored",
+                "path": "a.F90",
+                "line": 1,
+                "created_at": "2026-10-02T01:00:00Z",
+                "updated_at": "2026-10-02T01:00:00Z",
+            },
+            {
+                "id": 2,
+                "node_id": "C_VALID",
+                "pull_request_url": "https://api.github.com/repos/ufs-community/ufs-weather-model/pulls/1",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Check CMakeLists",
+                "path": "CMakeLists.txt",
+                "line": 5,
+                "created_at": "2026-10-02T01:00:00Z",
+                "updated_at": "2026-10-02T01:00:00Z",
+            },
+        ]
+    )
+
+    synced = sync_repository(
+        client,
+        db,
+        "ufs-community/ufs-weather-model",
+        "https://github.com/ufs-community/ufs-weather-model",
+        "develop",
+        domain=RepoDomain.COUPLING,
+        tier=RepoTier.ECOSYSTEM,
+    )
+    assert synced == 1
+    comments = db.get_review_comments_for_pr("ufs-community/ufs-weather-model", 1)
+    assert len(comments) == 1
+    # Ecosystem tier skips follow-up diffs by default
+    assert comments[0].has_diff_followup is False
+
+
+@respx.mock
+def test_sync_repository_bounded_per_pr_and_expanding_cap(tmp_db_path: Path) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok")
+
+    # 1) Fresh bounded sync (max_prs=2) uses per-PR comments endpoint
+    respx.get("https://api.github.com/repos/test/repo/pulls").respond(
+        json=[
+            {
+                "number": 2,
+                "title": "PR 2",
+                "user": {"login": "dev"},
+                "state": "closed",
+                "base": {"sha": "b"},
+                "head": {"sha": "h"},
+                "created_at": "2026-10-02T00:00:00Z",
+                "updated_at": "2026-10-02T00:00:00Z",
+                "merged_at": None,
+            }
+        ]
+    )
+    respx.get("https://api.github.com/repos/test/repo/pulls/2/comments").respond(
+        json=[]
+    )
+    assert (
+        sync_repository(
+            client,
+            db,
+            "test/repo",
+            "https://github.com/test/repo",
+            max_prs=2,
+            skip_followup_diffs=True,
+        )
+        == 0
+    )
+
+    # 2) Expand cap (max_prs=5) discovers older PR #1 (< last_synced_at) -> fetches its comments per-PR
+    respx.get("https://api.github.com/repos/test/repo/pulls").respond(
+        json=[
+            {
+                "number": 2,
+                "title": "PR 2",
+                "user": {"login": "dev"},
+                "state": "closed",
+                "base": {"sha": "b"},
+                "head": {"sha": "h"},
+                "created_at": "2026-10-02T00:00:00Z",
+                "updated_at": "2026-10-02T00:00:00Z",
+                "merged_at": None,
+            },
+            {
+                "number": 1,
+                "title": "PR 1",
+                "user": {"login": "dev"},
+                "state": "closed",
+                "base": {"sha": "b"},
+                "head": {"sha": "h"},
+                "created_at": "2026-09-01T00:00:00Z",
+                "updated_at": "2026-09-01T00:00:00Z",
+                "merged_at": None,
+            },
+        ]
+    )
+    respx.get("https://api.github.com/repos/test/repo/pulls/comments").respond(json=[])
+    respx.get("https://api.github.com/repos/test/repo/pulls/1/comments").respond(
+        json=[
+            {
+                "id": 55,
+                "node_id": "C_OLD_PR1",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Old PR comment",
+                "path": "src/a.F90",
+                "line": 10,
+                "created_at": "2026-09-01T01:00:00Z",
+                "updated_at": "2026-09-01T01:00:00Z",
+            }
+        ]
+    )
+    synced = sync_repository(
+        client,
+        db,
+        "test/repo",
+        "https://github.com/test/repo",
+        max_prs=5,
+        skip_followup_diffs=True,
+    )
+    assert synced == 1
+
+    # 3) If expanding PR was already in bulk grouped comments, skip duplicate per-PR call
+    db.upsert_repository("test/repo2", "https://github.com/test/repo2")
+    db.update_repo_synced_at("test/repo2", datetime(2026, 10, 5, tzinfo=timezone.utc))
+    respx.get("https://api.github.com/repos/test/repo2/pulls").respond(
+        json=[
+            {
+                "number": 10,
+                "title": "PR 10",
+                "user": {"login": "dev"},
+                "state": "closed",
+                "base": {"sha": "b"},
+                "head": {"sha": "h"},
+                "created_at": "2026-09-01T00:00:00Z",
+                "updated_at": "2026-09-01T00:00:00Z",
+                "merged_at": None,
+            }
+        ]
+    )
+    respx.get("https://api.github.com/repos/test/repo2/pulls/comments").respond(
+        json=[
+            {
+                "id": 77,
+                "node_id": "C_BULK_10",
+                "pull_request_url": "https://api.github.com/repos/test/repo2/pulls/10",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Already in bulk",
+                "path": "src/b.F90",
+                "line": 3,
+                "created_at": "2026-10-06T00:00:00Z",
+                "updated_at": "2026-10-06T00:00:00Z",
+            }
+        ]
+    )
+    assert (
+        sync_repository(
+            client,
+            db,
+            "test/repo2",
+            "https://github.com/test/repo2",
+            max_prs=5,
+            skip_followup_diffs=True,
+        )
+        == 1
+    )
+
+
+@respx.mock
+def test_sync_repository_rate_limit_preserves_watermark(tmp_db_path: Path) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok", wait_on_rate_limit=False)
+
+    respx.get("https://api.github.com/repos/test/limited/pulls").respond(
+        status_code=403, text="API rate limit exceeded"
+    )
+    synced = sync_repository(
+        client, db, "test/limited", "https://github.com/test/limited"
+    )
+    assert synced == 0
+    repo = db.get_repository("test/limited")
+    assert repo is not None
+    assert repo["last_synced_at"] == ""
