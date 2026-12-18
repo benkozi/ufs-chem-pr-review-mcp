@@ -7,9 +7,11 @@ from pydantic import ValidationError
 
 from ufs_chem_pr_review_mcp.config import (
     RepoConfig,
+    RetrievalWeightsConfig,
     Settings,
     load_repositories_config,
 )
+from ufs_chem_pr_review_mcp.models.common import RepoDomain, RepoTier
 
 
 def test_repo_config_valid() -> None:
@@ -22,6 +24,53 @@ def test_repo_config_valid() -> None:
     assert repo.name == "ufs-community/CATChem"
     assert repo.default_branch == "develop"
     assert repo.enabled is True
+    assert repo.domain == RepoDomain.CHEM
+    assert repo.tier == RepoTier.CORE
+    assert repo.group is None
+    assert repo.weight == 1.0
+
+
+def test_repo_config_opt_in_fields() -> None:
+    repo = RepoConfig(
+        name="ufs-community/ufs-weather-model",
+        url="https://github.com/ufs-community/ufs-weather-model",
+        default_branch="develop",
+        enabled=False,
+        domain=RepoDomain.COUPLING,
+        tier=RepoTier.ECOSYSTEM,
+        group="ufs-weather-model",
+        weight=0.9,
+    )
+    assert repo.enabled is False
+    assert repo.domain == RepoDomain.COUPLING
+    assert repo.tier == RepoTier.ECOSYSTEM
+    assert repo.group == "ufs-weather-model"
+    assert repo.weight == 0.9
+
+    with pytest.raises(ValidationError):
+        RepoConfig(
+            name="test/repo",
+            url="https://github.com/test/repo",
+            weight=-0.1,
+        )
+
+
+def test_retrieval_weights_config_defaults_and_validation() -> None:
+    weights = RetrievalWeightsConfig()
+    assert weights.same_repo_multiplier == 1.25
+    assert weights.same_domain_multiplier == 1.0
+    assert weights.adjacent_domain_multiplier == 0.75
+    assert weights.distant_domain_multiplier == 0.35
+    assert weights.cross_cutting_floor == 0.75
+    assert weights.same_repo_exact_path_bonus == 50.0
+    assert weights.cross_repo_exact_path_bonus == 15.0
+    assert weights.max_non_target_repo_fraction == 0.34
+
+    with pytest.raises(ValidationError):
+        RetrievalWeightsConfig(max_non_target_repo_fraction=0.0)
+
+    with pytest.raises(ValidationError):
+        RetrievalWeightsConfig(unknown_knob=1.0)  # type: ignore[call-arg]
 
 
 def test_repo_config_frozen_and_forbid_extra() -> None:
@@ -105,3 +154,32 @@ def test_load_repositories_config_invalid_yaml(tmp_path: Path) -> None:
     bad_file.write_text("repositories: not_a_list", encoding="utf-8")
     with pytest.raises(ValidationError):
         load_repositories_config(bad_file)
+
+
+def test_load_repositories_config_with_retrieval_block(tmp_path: Path) -> None:
+    yaml_content = """
+retrieval:
+  same_repo_multiplier: 1.5
+  distant_domain_multiplier: 0.2
+repositories:
+  - name: test/repo1
+    url: https://github.com/test/repo1
+"""
+    cfg_file = tmp_path / "repos.yaml"
+    cfg_file.write_text(yaml_content, encoding="utf-8")
+    loaded = load_repositories_config(cfg_file)
+    assert loaded.retrieval.same_repo_multiplier == 1.5
+    assert loaded.retrieval.distant_domain_multiplier == 0.2
+    assert loaded.retrieval.cross_cutting_floor == 0.75
+
+
+def test_default_repositories_yaml_opt_in_guardrail() -> None:
+    loaded = load_repositories_config(Path("config/repositories.yaml"))
+    enabled_names = {r.name for r in loaded.repositories if r.enabled}
+    disabled_wm = [r for r in loaded.repositories if r.group == "ufs-weather-model"]
+
+    assert "ufs-community/CATChem" in enabled_names
+    assert "NOAA-EMC/HELM" in enabled_names
+    assert len(disabled_wm) == 7
+    assert all(not r.enabled for r in disabled_wm)
+    assert "ufs-community/ufs-weather-model" not in enabled_names
