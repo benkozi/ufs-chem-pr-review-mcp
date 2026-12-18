@@ -29,6 +29,37 @@ reviews/catchem-123/
 └── review_payload_body.md    # Top-level review summary (provenance, haiku, Overview, CI)
 ```
 
+### What the Generated GitHub Output Looks Like
+
+Each inline comment in `review_payload.json` renders a concise, friendly summary visibly at the top, collapses the technical detail inside `<details>`, and keeps any small 1-click ````suggestion```` block outside `<details>`:
+
+````markdown
+**[P1 - Major]** Add explicit `stat=` and `errmsg=` checks to the new `allocate(flux_buf(...))` call so out-of-memory failures report a clean error instead of crashing.
+
+<details>
+<summary><b>Detail</b></summary>
+
+**Correctness: Unchecked dynamic allocation in `chem_flux_init`**
+
+`allocate(flux_buf(ncol, nlev))` omits `stat=rc, errmsg=msg`, which violates UFS-Chem / ESMF error-handling standards.
+
+**Suggested fix:** Capture `stat=rc, errmsg=msg` and return early with an ESMF log error on failure.
+
+**Test:** Run the `chem_flux_init` unit test with an invalid/oversized dimension check.
+
+</details>
+
+```suggestion
+allocate(flux_buf(ncol, nlev), stat=rc, errmsg=msg)
+if (rc /= 0) then
+  call ESMF_LogSetError(ESMF_RC_MEM_ALLOCATE, msg=trim(msg), line=__LINE__, file=__FILE__, rcToReturn=rc)
+  return
+end if
+```
+````
+
+And `review_payload_body.md` provides the matching top-level review summary (provenance commit link, model attribution, 3-line PR haiku, collapsible **Overview**, and collapsible **Updated Submodule CI Status**).
+
 ---
 
 ## 2. Review & Curate the Output Locally
@@ -89,6 +120,17 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" gh api \
 - **Out-of-diff findings & anchoring**: GitHub rejects inline comments on lines outside the PR diff (`HTTP 422: Line could not be resolved`). When `diff_text` is provided to `record_review_comments`, file-level and out-of-diff findings are automatically anchored to the first valid right-side diff line (with `suggestion` fences demoted to plain code blocks) so staging succeeds cleanly.
 - **Self-authored PRs**: GitHub does not allow `APPROVE` or `REQUEST_CHANGES` on your own pull request — select **Comment** if you are reviewing your own PR.
 - **Never commit tokens or scratch outputs**: Keep write-scoped PATs outside the repository (e.g., `~/.config/gh/pr_write_token` with `chmod 600`) and avoid committing local `reviews/` scratch files.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely Cause | Fix |
+| :--- | :--- | :--- |
+| MCP server fails to start (`spawn uv ENOENT`) | GUI IDE/client does not inherit your shell `PATH`. | Use the full path to `uv` in your MCP config (e.g., `/opt/homebrew/bin/uv` on macOS or `~/.local/bin/uv` on Linux — find it with `which uv`). |
+| `HTTP 403` when running `evaluate_pr` or `resolve_pr_stack` | Unauthenticated GitHub API rate limit or missing repo access. | Run `gh auth login`, or export `UFS_PR_REVIEW_GITHUB_TOKEN` / `GITHUB_TOKEN`. For multi-org recursive stacks, ensure your token has access to every org in `required_orgs`. |
+| `HTTP 422` when staging `review_payload.json` | You already have an open `PENDING` review on that PR, or the author force-pushed after the review was generated. | Submit/discard your existing pending draft in GitHub's **Files changed** tab (or use `ufs-chem-pr-review-post --stage --on-existing-pending replace`), and re-run if the PR head SHA changed. |
+| `search_review_history` reports DB-less mode | `UFS_PR_REVIEW_DB_PATH` is unset or points to a non-existent file (the server never auto-creates a DB). | Attach an existing `.sqlite3` database via `UFS_PR_REVIEW_DB_PATH` or create one explicitly with `ufs-chem-pr-review-sync --create-db` (see [Advanced MCP Review](advanced-mcp-review.md#3-external-historical-review-database-ufs_pr_review_db_path)). |
 
 ---
 

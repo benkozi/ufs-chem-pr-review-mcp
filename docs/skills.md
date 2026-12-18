@@ -1,6 +1,15 @@
 # Supported Agent Skills
 
-This repository ships agent-agnostic workspace skills in [`.agents/skills/`](../.agents/skills/) following the standard `SKILL.md` layout. They work with any skill-aware AI coding agent (such as Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, and Antigravity) connected to the `ufs-chem-pr-review` MCP server.
+This repository ships agent-agnostic workspace skills in [`.agents/skills/`](../.agents/skills/) following the standard `SKILL.md` layout. They work with any skill-aware AI coding agent connected to the `ufs-chem-pr-review` MCP server.
+
+## Discovering Skills in Your Agent
+
+| Agent / Client | How Skills Are Discovered |
+| :--- | :--- |
+| **Antigravity / Codex / Gemini CLI** | Automatically discovers `.agents/skills/*/SKILL.md` when this repository is open as a workspace. |
+| **Claude Code** | Symlink or copy `.agents/skills/` into `.claude/skills/` (or `~/.claude/skills/`), or reference a `SKILL.md` file directly in your prompt. |
+| **Cursor / GitHub Copilot** | Point your rules/skills config at `.agents/skills/` (or reference `.agents/skills/<name>/SKILL.md` directly in chat). |
+| **Any MCP Client** | Even without automatic skill discovery, you can attach or reference any `.agents/skills/<name>/SKILL.md` file in your prompt as a runbook. |
 
 ---
 
