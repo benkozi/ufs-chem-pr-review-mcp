@@ -151,7 +151,19 @@ By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** without creating a
     --repo ufs-community/CATChem \
     --retention-days 180 \
     --max-records 500
+
+  # Opt-in ingestion of ufs-weather-model & curated subrepositories (disabled by default)
+  # Follow-up diffs are automatically disabled for adjacent/ecosystem tiers, and polite
+  # pacing (--request-delay 0.2, --rate-limit-reserve 500) waits for reset rather than exiting.
+  uv run ufs-chem-pr-review-sync --group ufs-weather-model [--max-prs 100] [--max-requests-per-hour 400]
+
+  # Refresh both default enabled core repos AND the ufs-weather-model group together
+  uv run ufs-chem-pr-review-sync --with-group ufs-weather-model
   ```
+- **Opt-in guardrail & live-reloaded retrieval weighting**:
+  - `ufs-community/ufs-weather-model` and its coupled subrepositories (`NOAA-EMC/AQM`, `GEOS-ESM/GOCART`, `NOAA-EMC/GOCART`, `NOAA-EMC/ufsatm`, `ESCOMP/CMEPS`, `ufs-community/ccpp-physics`) default to `enabled: false` in `config/repositories.yaml` and are **never** queried by default sync runs.
+  - Precedent retrieval uses 3-pool stratified FTS5 `bm25()` queries (target repo, same domain, cross-domain ecosystem), repo-scoped exact-path bonuses, a cross-cutting engineering floor (`esmf_nuopc`, `concurrency_hpc`, `build_packaging`, `ci_testing`), and a per-repo diversity cap to prevent cross-repo leakage.
+  - All global retrieval weights live in the documented `retrieval:` block of `config/repositories.yaml` and **reload live on the next `evaluate_pr` / `evaluate_diff` call without restarting the MCP server**.
 - **Sync hygiene**: Place the SQLite file outside the Git repository and avoid writing directly to a live Dropbox / Google Drive synced folder; copy checkpointed `.sqlite3` snapshots after sync completes.
 - **MCP client wiring**: Add `"UFS_PR_REVIEW_DB_PATH": "/absolute/path/to/ufs_chem_reviews.sqlite3"` to `"env"` in your MCP client config (or mount `-v /path/to/db-dir:/data:ro -e UFS_PR_REVIEW_DB_PATH=/data/ufs_chem_reviews.sqlite3` in Docker).
 
