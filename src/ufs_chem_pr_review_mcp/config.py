@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import yaml
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         env_prefix="UFS_CHEM_",
         extra="forbid",
         case_sensitive=False,
+        populate_by_name=True,
     )
 
     github_token: str | None = Field(
@@ -48,7 +49,7 @@ class Settings(BaseSettings):
     )
     db_path: Path | None = Field(
         default=None,
-        validation_alias=AliasChoices("UFS_PR_REVIEW_DB_PATH", "db_path"),
+        validation_alias="UFS_PR_REVIEW_DB_PATH",
         description=(
             "Optional path to an existing external SQLite review database "
             "(env: UFS_PR_REVIEW_DB_PATH). When unset or missing, the MCP server "

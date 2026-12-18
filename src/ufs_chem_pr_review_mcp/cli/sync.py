@@ -103,6 +103,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(1)
 
     db_path = raw_db_path.expanduser()
+    if db_path.is_dir():
+        logger.error(
+            "Database path points to a directory, not a SQLite file: %s. "
+            "Pass a file path via --db <path> or UFS_PR_REVIEW_DB_PATH.",
+            db_path,
+        )
+        sys.exit(1)
     if not db_path.exists():
         if not args.create_db:
             logger.error(

@@ -1,5 +1,6 @@
 """Unit tests for SQLite schema, DAL, FTS5 searching, and match_score calculation."""
 
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -490,6 +491,16 @@ def test_db_uri_special_chars_and_checkpoint(tmp_path: Path) -> None:
     rw_db = ReviewDatabase(db_file, create_if_missing=False)
     assert rw_db.get_repository("ufs-community/CATChem") is not None
 
-    # Re-open read-only (uses URI mode=ro)
-    ro_db = ReviewDatabase(db_file, read_only=True, create_if_missing=False)
-    assert ro_db.get_repository("ufs-community/CATChem") is not None
+    # Re-open read-only in a read-only directory (0o555) with no WAL/SHM sidecars
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db_file}{suffix}")
+        if sidecar.exists():
+            sidecar.unlink()
+    os.chmod(db_file, 0o444)
+    os.chmod(special_dir, 0o555)
+    try:
+        ro_db = ReviewDatabase(db_file, read_only=True, create_if_missing=False)
+        assert ro_db.get_repository("ufs-community/CATChem") is not None
+    finally:
+        os.chmod(special_dir, 0o755)
+        os.chmod(db_file, 0o644)

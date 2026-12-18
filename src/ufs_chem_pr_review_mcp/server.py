@@ -130,7 +130,7 @@ def _open_optional_database(active_db_path: Path | None) -> ReviewDatabase | Non
         candidate = ReviewDatabase(resolved, read_only=True, create_if_missing=False)
         conn = candidate.get_connection()
         try:
-            conn.execute("SELECT 1;")
+            conn.execute("SELECT 1 FROM review_comments LIMIT 1;")
         finally:
             conn.close()
         logger.info(

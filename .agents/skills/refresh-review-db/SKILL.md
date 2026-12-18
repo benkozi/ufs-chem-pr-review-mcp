@@ -50,7 +50,7 @@ The synchronizer performs:
 1. Retrieval of pull requests, commits, and review comments via GitHub REST API.
 2. Code patch and diff follow-up status resolution (`code_modified`, `discussion_only`, etc.).
 3. Full-text search (FTS5) indexing and metadata classification.
-4. Retention policy enforcement (if requested) and WAL checkpointing (`PRAGMA wal_checkpoint(TRUNCATE)`).
+4. Retention policy enforcement (if requested), WAL checkpointing (`PRAGMA wal_checkpoint(TRUNCATE)`), and switching to `PRAGMA journal_mode = DELETE` for read-only mount portability.
 
 ### 4. Step 4: Verification & Database Health Check
 Verify that the database at `${UFS_PR_REVIEW_DB_PATH}` (or `<db_path>`) was updated:

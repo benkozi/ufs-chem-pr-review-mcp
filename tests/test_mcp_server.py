@@ -1,6 +1,7 @@
 """Unit tests for MCP server tools, resources, and prompts."""
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -740,3 +741,19 @@ async def test_readonly_external_db_allows_reads_and_skips_writes(
     assert rec_data["inserted_count"] == 0
     assert rec_data["db_path"] == str(db_file)
     assert payload_path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_readonly_empty_sqlite_falls_back_to_db_less(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_db = tmp_path / "empty.sqlite3"
+    sqlite3.connect(empty_db).close()
+
+    monkeypatch.setattr("ufs_chem_pr_review_mcp.server.os.access", lambda p, m: False)
+    server = create_mcp_server(db_path=empty_db)
+
+    res = await server.call_tool("search_review_history", {"query": "rate"})
+    data = json.loads(_tool_text(res))
+    assert data["database_enabled"] is False
+    assert data["tool"] == "search_review_history"

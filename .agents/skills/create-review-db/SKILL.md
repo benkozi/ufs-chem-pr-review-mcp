@@ -52,7 +52,7 @@ The synchronizer will:
 1. Create parent directories and initialize the SQLite schema + FTS5 index/triggers.
 2. Fetch pull requests, commits, and review comments via the GitHub REST API.
 3. Classify comments and resolve diff follow-up status.
-4. Run `PRAGMA wal_checkpoint(TRUNCATE)` on completion so the resulting `.sqlite3` file is self-contained and portable.
+4. Run `PRAGMA wal_checkpoint(TRUNCATE)` and switch to `PRAGMA journal_mode = DELETE` on completion so the resulting `.sqlite3` file is self-contained and portable on read-only mounts.
 
 ### Step 4: Verify Schema, FTS5 Index & Health
 Run a read-only verification check against `<target_path>`:

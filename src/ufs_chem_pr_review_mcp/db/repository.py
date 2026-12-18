@@ -122,10 +122,11 @@ class ReviewDatabase:
             conn.close()
 
     def checkpoint(self) -> None:
-        """Flush and truncate WAL sidecar files so the SQLite file is self-contained."""
+        """Flush WAL sidecars and switch to DELETE mode for single-file read-only portability."""
         conn = self.get_connection()
         try:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.execute("PRAGMA journal_mode = DELETE;")
         finally:
             conn.close()
 

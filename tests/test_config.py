@@ -73,6 +73,12 @@ def test_settings_db_path_normalization(monkeypatch: pytest.MonkeyPatch) -> None
     assert direct.db_path == Path("~/custom.sqlite3").expanduser()
 
 
+def test_settings_ignores_ambient_db_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
+    monkeypatch.setenv("DB_PATH", "/tmp/unrelated_app.sqlite3")
+    assert Settings().db_path is None
+
+
 def test_load_repositories_config_existing(tmp_path: Path) -> None:
     yaml_content = """
 repositories:
