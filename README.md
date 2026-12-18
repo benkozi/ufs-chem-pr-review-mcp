@@ -29,6 +29,7 @@ This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.ag
 - [**My First MCP-Enabled PR Review (`docs/my-first-mcp-enabled-pr-review.md`)**](docs/my-first-mcp-enabled-pr-review.md) — Step-by-step walkthrough for running your first review, curating findings before posting, staging a pending review with `gh api`, and avoiding common GitHub gotchas.
 - [**Advanced MCP Review Workflows (`docs/advanced-mcp-review.md`)**](docs/advanced-mcp-review.md) — Recursive submodule stack reviews (`--recursive`), automated batch staging & submission (`ufs-chem-pr-review-post`), external historical review database setup (`UFS_PR_REVIEW_DB_PATH` / `ufs-chem-pr-review-sync`), and local cross-component checkouts.
 - [**Supported Agent Skills (`docs/skills.md`)**](docs/skills.md) — Full reference for all workspace skills in `.agents/skills/`.
+- [**MCP Server Capabilities (`docs/mcp-server-capabilities.md`)**](docs/mcp-server-capabilities.md) — Full reference for MCP tools, resources, prompts, CLI entrypoints, and `UFS_PR_REVIEW_*` environment variables.
 
 ---
 
@@ -111,25 +112,6 @@ Restart your MCP client, confirm `ufs-chem-pr-review` is connected, and try:
 - *"List available coding guidelines from ufs-chem-pr-review."*
 
 Then follow [**`docs/my-first-mcp-enabled-pr-review.md`**](docs/my-first-mcp-enabled-pr-review.md) to run and stage your first PR review.
-
----
-
-## MCP Server Capabilities
-
-### Tools
-- `evaluate_pr`: Fetches a live GitHub PR diff, inline review comments, conversation threads, and pending drafts; runs Ponytail and domain rules plus optional historical precedent matching.
-- `evaluate_diff`: Analyzes raw unified diff text locally without GitHub API calls.
-- `resolve_pr_stack`: Recursively discovers updated git submodule pointers and associated subcomponent PRs into a `stack_manifest.json` for `--recursive` stack reviews.
-- `record_review_comments`: Parses prioritized review findings (`P0`–`P3`) from markdown reports, writes pending-only `review_payload.json` + `review_payload_body.md`, and persists findings when `UFS_PR_REVIEW_DB_PATH` is writable.
-- `search_review_history`: Full-text search (SQLite FTS5) across historical review precedents (requires `UFS_PR_REVIEW_DB_PATH`).
-- `get_repo_review_stats`: Review metrics and top category patterns for a repository (requires `UFS_PR_REVIEW_DB_PATH`).
-- `format_review_output`: Formats findings into `markdown`, `patch`, or pending-only `github_json`.
-- `generate_patch`: Combines multiple `CodePatch` hunks into a single unified diff patch.
-
-### Resources & Prompts
-- `ufs-chem://repositories`: JSON catalog of configured repositories.
-- `ufs-chem://guidelines` & `ufs-chem://guidelines/{category}`: 14 coding and review guideline categories (`general`, `fortran`, `cpp`, `bash`, `python`, `makefile`, `code-review-generic`, `chemistry_physics`, `ee2`, `ee2-review-gate`, `github-actions`, `rdhpcs-hpc`, `hpc_libraries`, `ponytail`).
-- `review_pr` prompt: Structured atmospheric chemistry PR review workflow template.
 
 ---
 
