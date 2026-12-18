@@ -30,7 +30,7 @@ Verify GitHub credentials prior to launching the synchronizer:
 gh auth status
 ```
 - If authenticated via GitHub CLI, `ufs-chem-pr-review-sync` automatically extracts the token via `gh auth token`.
-- If unauthenticated, verify if `UFS_CHEM_GITHUB_TOKEN` or `GITHUB_TOKEN` exists in the environment.
+- If unauthenticated, verify if `UFS_PR_REVIEW_GITHUB_TOKEN` or `GITHUB_TOKEN` exists in the environment.
 - If no credentials exist, stop and notify the user:
   > "Please authenticate with GitHub CLI via `gh auth login` or export `GITHUB_TOKEN`."
 

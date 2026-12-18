@@ -19,8 +19,12 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
 
 ## Review Inputs
 1. **GitHub PR URL** (Required): e.g., `https://github.com/ufs-community/CATChem/pull/123`
-2. **Target Output File Path** (Required): e.g., `reviews/catch-123.md` or `pr-123-review.md`
+2. **Target Output File Path or Directory** (Required): e.g., `reviews/catch-123.md` (single-PR) or `reviews/ufs-weather-model-3472/` (`--recursive` stack directory)
 3. **Local Scratch Space** (Optional): e.g., `scratch/reviews/<repo>-pr-<pr_number>/` or conversation scratch directory for checking out the PR code and dependent applications locally for deeper inspection.
+4. **Recursive Stack Options** (Optional):
+   - `--recursive`: Recursively traverse updated git submodule pointers and associated subcomponent PRs, reviewing each PR within the context of the entire stack.
+   - `--max-depth <N>`: Maximum submodule recursion depth (default `5`, max `10`).
+   - `--manifest <path/to/stack_manifest.json>`: Resume or override discovery from an edited `stack_manifest.json` checkpoint (set `"postable": false`, edit `pr_url`/`pr_number`, or remove/add nodes without needing a separate override file).
 
 ---
 
@@ -315,7 +319,7 @@ For every finding:
    - Prioritized finding counts ($N_{P0}, N_{P1}, N_{P2}, N_{P3}$).
    - Ponytail metric summary (Net lines removable).
    - Database Ingestion status (number of findings recorded to historical database).
-   - Clickable file links to the generated review markdown artifact, `review_payload.json`, and `review_payload_body.md`, plus the copy-pasteable `gh api` command to stage the pending review on GitHub.
+   - Clickable file links to the generated review markdown artifact, `review_payload.json`, and `review_payload_body.md`, plus the copy-pasteable `ufs-chem-pr-review-post` commands (`--stage` to stage the pending review, then `--submit` after curating inline comments in the GitHub Web UI to publish with `review_payload_body.md` attached).
 
 ### Phase 8: Immediate Database Ingestion (When Configured) & Pending-Only `review_payload.json` Generation (Default Hook)
 Immediately after generating the review report, invoke `record_review_comments` to write a pending-only GitHub REST API payload (`review_payload.json` + `review_payload_body.md`) alongside the markdown report — and, when `UFS_PR_REVIEW_DB_PATH` is configured and writable, persist all actionable review findings into the external historical review database:
@@ -385,27 +389,32 @@ Immediately after generating the review report, invoke `record_review_comments` 
      *(When the PR does not contain or update any submodule hashes, always include the collapsible block with `<summary><b>Updated Submodule CI Status</b> (No submodules present or updated)</summary>` and body `No submodules present or updated.` Omit `File-Level &amp; Out-of-Diff Findings` from `review_payload_body.md` whenever diff hunks are available, since those findings are anchored inline to the first available diff line; include it only as a fallback when no right-side diff hunks exist.)*
      (where `<current hash of the mcp server>` is dynamically resolved from `git rev-parse HEAD` of the MCP repository, `<vendor> / <model_name> (Thinking Effort: <thinking_effort>)` identifies the human-readable AI vendor, model, and thinking effort level used for the review, and the collapsible `Overview` `<details>` block contains an opening prose paragraph and at most 5 concise bullets summarizing the review).
    - **Pending-Only Safety Guarantee**: `GitHubReviewPayload` strictly omits (and forbids) the `"event"` field. Because GitHub's `POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews` API sets a review to `PENDING` whenever `"event"` is omitted, `review_payload.json` can **only ever create a private `PENDING` draft review** on GitHub—it can never publicly submit `COMMENT`, `REQUEST_CHANGES`, or `APPROVE`.
-3. **Posting the Pending Review to GitHub via `gh api`**:
+3. **Staging & Submitting the Review on GitHub (`ufs-chem-pr-review-post`)**:
    - **Where `review_payload.json` is written**: Always written to `<parent_dir_of_review_md>/review_payload.json` (and returned in `RecordReviewCommentsResponse.review_payload_path`).
-   - **Passing a write-capable token without altering default `gh auth`**:
-     If your default `gh auth login` session uses a read-only token, pass a write-scoped Personal Access Token per-command via the `GH_TOKEN` environment variable (which `gh api` honors for that single invocation without modifying your stored keyring credentials):
+   - **Recommended two-step workflow (`--stage` → curate in GitHub Web UI → `--submit`)**:
+     *(Ensure your shell or `gh` CLI is authenticated with a write-capable token, or pass `--token <PAT>` / `UFS_PR_REVIEW_GITHUB_TOKEN`; the CLI exits with an error if unauthenticated or lacking permission.)*
      ```bash
-     # Option A: Read write-scoped PAT from a local file (recommended to keep token out of shell history)
-     GH_TOKEN="$(< ~/.config/gh/pr_write_token)" gh api \
-       repos/<owner>/<repo>/pulls/<pr_number>/reviews \
-       --method POST \
-       --input /path/to/review_payload.json
+     # 1. Stage the private PENDING draft review (inline comments only)
+     uv run ufs-chem-pr-review-post \
+       --pr-url <pr_url> \
+       --payload /path/to/review_payload.json \
+       --stage
 
-     # Option B: Inline environment variable
-     GH_TOKEN="github_pat_..." gh api \
-       repos/<owner>/<repo>/pulls/<pr_number>/reviews \
-       --method POST \
-       --input /path/to/review_payload.json
+     # 2. Open the printed /files URL in GitHub to curate (edit/delete) inline comments
+     #    WITHOUT clicking GitHub's "Finish your review" button.
+
+     # 3. Publish the curated PENDING review WITH review_payload_body.md attached
+     #    (interactive prompt defaults to REQUEST_CHANGES; pick [R]/[C]/[A]/[S]/[Q])
+     uv run ufs-chem-pr-review-post \
+       --pr-url <pr_url> \
+       --payload /path/to/review_payload.json \
+       --submit
      ```
+     *(For `--recursive` stacks, pass `--manifest /path/to/stack_manifest.json` instead of `--pr-url` / `--payload`. If you prefer staging directly with `gh api`, `gh api repos/<owner>/<repo>/pulls/<pr_number>/reviews --method POST --input /path/to/review_payload.json` also works.)*
    - **Required GitHub Token Permissions**:
      - **Fine-grained PAT (recommended)**: Repository access to target repo(s) with **Pull requests: Read and write** and **Contents: Read-only**.
      - **Classic PAT**: `public_repo` scope (for public repos) or `repo` scope (for private/internal repos).
-   - **Note on Existing Pending Reviews**: GitHub allows at most one `PENDING` review per user per PR at a time. If you already have an open pending review on that PR, either submit/discard it in the GitHub PR **Files changed** tab first, or delete the existing draft via `gh api`.
+   - **Note on Existing Pending Reviews**: GitHub allows at most one `PENDING` review per user per PR at a time. `ufs-chem-pr-review-post --stage` defaults to `--on-existing-pending skip` (pass `--on-existing-pending replace` to replace an existing draft).
 4. **Precedent Availability & Upstream Reconciliation**:
    - Findings are immediately discoverable via `search_review_history` and ranked as historical precedents in subsequent reviews.
    - Once you review and submit the pending draft on GitHub and run `ufs-chem-pr-review-sync`, the sync engine automatically reconciles matching coordinates and text, replacing the local `local-review:*` rows with the official GitHub comment IDs with zero duplicates.
@@ -519,3 +528,27 @@ Every `[P*]` finding MUST be scoped to a single cohesive issue/file (never bundl
 +  rate = 1.0_rk * temp
 ```
 ```
+
+---
+
+## Recursive Submodule Stack Mode (`--recursive`)
+
+When the user requests `--recursive` (or provides `--manifest <stack_manifest.json>`), treat the target output path as a directory (e.g., `reviews/ufs-weather-model-3472/`) and execute the two-pass stack pipeline:
+
+1. **Stack Discovery (`resolve_pr_stack`)**:
+   - Unless `--manifest` was supplied, call the `resolve_pr_stack` MCP tool with `pr_url`, `max_depth` (default `5`), and `output_dir=<target_dir>` to write `stack_manifest.json`.
+   - Report the discovered stack tree, any SHA-drift warnings (`sha_matches_pr_head == false`), and `required_orgs` (e.g., `NOAA-EMC`, `ufs-community`, `NCAR`).
+   - Treat `stack_manifest.json` as an editable override checkpoint: users can flip `"postable": false`, fix a `pr_url`, or remove/add nodes before continuing.
+2. **Pass 1 — Bottom-Up Stack Digest (`L_max → L0`)**:
+   - Inspect each node (parallelizable across sibling subagents for large stacks) and write a concise `stack_context.md` digest (~200–400 tokens per node) capturing PR/commit intent, modified interfaces (Fortran signatures, CCPP `.meta` files, namelist/YAML keys, `.gitmodules` pointers), and CI status.
+3. **Pass 2 — Context-Aware Per-PR Reviews & Flat Depth-Prefixed Subfolders**:
+   - Review every node with `stack_context.md` in context, writing into `<target_dir>/<node_id>/` (e.g., `00_ufs-weather-model_pr3472/`, `01_ufsatm_pr1181/`, `02_ccpp-physics_pr429/`):
+     - Route code findings to the **exact repository/PR that owns the code**.
+     - Keep cross-component integration issues (SHA drift, fork `.gitmodules`, mismatched caps/namelists, or blocking issues inside already-`MERGED` / `COMMIT_RANGE_ONLY` children) on the parent PR adopting the hash.
+     - Run `record_review_comments` for each `postable == true` node so each subfolder contains `review.md`, `review_payload.json`, and `review_payload_body.md`.
+4. **Root Stack Rollup**:
+   - Write `<target_dir>/stack_summary.md` and include a collapsible **`Recursive Submodule Stack Review`** summary table in the root PR's `review_payload_body.md`.
+5. **Batch Staging & Submission (`ufs-chem-pr-review-post`)**:
+   - Pre-flight (default read-only): `uv run ufs-chem-pr-review-post --manifest <target_dir>/stack_manifest.json --dry-run`
+   - Stage all `PENDING` reviews (inline comments only): `... --stage` (supports `--on-existing-pending {skip,fail,replace}`).
+   - After curating inline comments in the GitHub Web UI, finalize all reviews **with `review_payload_body.md` attached** via `... --submit` (defaults to `REQUEST_CHANGES` with interactive per-PR `[R]/[C]/[A]/[S]/[Q]` prompts, `--event auto`, and `--pr-event owner/repo#pr=EVENT` overrides), or use `... --walk-ui` to auto-copy each `review_payload_body.md` to the clipboard for Web UI paste.

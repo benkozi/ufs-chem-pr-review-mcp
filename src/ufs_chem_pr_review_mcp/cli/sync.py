@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         logger.error(
             "GitHub authentication required: 'gh' is not authenticated. "
-            "Please authenticate via 'gh auth login' or provide a token via --token, UFS_CHEM_GITHUB_TOKEN, or GITHUB_TOKEN."
+            "Please authenticate via 'gh auth login' or provide a token via --token, UFS_PR_REVIEW_GITHUB_TOKEN, or GITHUB_TOKEN."
         )
         sys.exit(1)
 

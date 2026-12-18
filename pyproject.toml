@@ -18,6 +18,7 @@ dependencies = [
 [project.scripts]
 ufs-chem-pr-review-mcp = "ufs_chem_pr_review_mcp.server:main"
 ufs-chem-pr-review-sync = "ufs_chem_pr_review_mcp.cli.sync:main"
+ufs-chem-pr-review-post = "ufs_chem_pr_review_mcp.cli.post:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ufs_chem_pr_review_mcp"]
