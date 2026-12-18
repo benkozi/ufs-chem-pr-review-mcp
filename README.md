@@ -30,6 +30,7 @@ This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.ag
 - [**Advanced MCP Review Workflows (`docs/advanced-mcp-review.md`)**](docs/advanced-mcp-review.md) — Recursive submodule stack reviews (`--recursive`), automated batch staging & submission (`ufs-chem-pr-review-post`), external historical review database setup (`UFS_PR_REVIEW_DB_PATH` / `ufs-chem-pr-review-sync`), and local cross-component checkouts.
 - [**Supported Agent Skills (`docs/skills.md`)**](docs/skills.md) — Full reference for all workspace skills in `.agents/skills/`.
 - [**MCP Server Capabilities (`docs/mcp-server-capabilities.md`)**](docs/mcp-server-capabilities.md) — Full reference for MCP tools, resources, prompts, CLI entrypoints, and `UFS_PR_REVIEW_*` environment variables.
+- [**Developer's Guide (`docs/developer-guide.md`)**](docs/developer-guide.md) — Repository layout, architecture invariants, TDD workflow, and mandatory pre-commit / 100% coverage CI gates.
 
 ---
 
@@ -112,16 +113,6 @@ Restart your MCP client, confirm `ufs-chem-pr-review` is connected, and try:
 - *"List available coding guidelines from ufs-chem-pr-review."*
 
 Then follow [**`docs/my-first-mcp-enabled-pr-review.md`**](docs/my-first-mcp-enabled-pr-review.md) to run and stage your first PR review.
-
----
-
-## Development & Quality Assurance
-
-```bash
-uv run pre-commit run --all-files
-uv run ruff format --check && uv run ruff check && uv run mypy && uv run yamllint .
-uv run pytest --cov=ufs_chem_pr_review_mcp --cov-report=term-missing --cov-fail-under=100
-```
 
 ---
 
