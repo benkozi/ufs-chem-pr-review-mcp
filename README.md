@@ -300,6 +300,12 @@ The repository includes ready-to-use workspace skills in `.agents/skills/`:
   - Generates `review_payload.json` + `review_payload_body.md` via `record_review_comments` and persists findings into `$UFS_PR_REVIEW_DB_PATH` whenever a writable external database is configured.
   *Usage*: Prompt *"Review https://github.com/ufs-community/CATChem/pull/123 into reviews/pr-123.md"*.
 
+- **`verify-pr-responses`** (`.agents/skills/verify-pr-responses/SKILL.md`):
+  Audits all resolved and unresolved GitHub PR review threads (with an optional reviewer filter) against the PR's current `head` commit and checks incremental follow-up commits for regressions.
+  - Classifies every thread into `RESOLVE`, `FOLLOW-UP`, `REOPEN` (for prematurely resolved threads), `WAITING-ON-RESPONSE`, or `VERIFIED-RESOLVED`.
+  - Drafts concise, commit-linked follow-up replies and writes `verify-pr-responses-payload.json` in read-only draft mode by default; posting replies, resolving (`resolveReviewThread`), and reopening (`unresolveReviewThread`) execute strictly on explicit request.
+  *Usage*: Prompt *"Verify review responses on https://github.com/ufs-community/CATChem/pull/123"*.
+
 - **`refresh-reviewer-skills`** (`.agents/skills/refresh-reviewer-skills/SKILL.md`):
   Audits, fetches, and synchronizes the code review skills, editor auto-activation rules, and MCP guideline resources against upstream authoritative sources:
   - `NOAA-EMC/omd-skills` (via SSH-first shallow clone or `install.sh --agents gemini`)
