@@ -861,7 +861,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         )
         return response.model_dump_json(indent=2)
 
-    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    @mcp.tool(annotations=MUTATING_ANNOTATIONS)
     def resolve_pr_stack(
         pr_url: str,
         max_depth: int = 5,

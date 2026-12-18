@@ -313,6 +313,55 @@ def test_cli_stage_skip_replace_fail_and_missing(tmp_path: Path) -> None:
 
 
 @respx.mock
+def test_cli_stage_and_submit_handle_partial_api_errors(tmp_path: Path) -> None:
+    base = "https://api.github.com"
+    manifest_path = _write_sample_stack(tmp_path)
+
+    respx.get(f"{base}/user").mock(
+        return_value=httpx.Response(200, json={"login": "reviewer1"})
+    )
+    # Stage: PR 1 succeeds, PR 2 fails with 403 -> staged_reviews.json still persists PR 1
+    respx.get(f"{base}/repos/ufs-community/ufs-weather-model/pulls/3472/reviews").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.post(f"{base}/repos/ufs-community/ufs-weather-model/pulls/3472/reviews").mock(
+        return_value=httpx.Response(200, json={"id": 101, "state": "PENDING"})
+    )
+    respx.get(f"{base}/repos/NOAA-EMC/ufsatm/pulls/1181/reviews").mock(
+        return_value=httpx.Response(403, text="forbidden")
+    )
+
+    rc_stage = main(["--manifest", str(manifest_path), "--stage", "--token", "tok"])
+    assert rc_stage == 1
+    staged_data = json.loads(
+        (tmp_path / "staged_reviews.json").read_text(encoding="utf-8")
+    )
+    assert len(staged_data["records"]) == 1
+    assert staged_data["records"][0]["pr_number"] == 3472
+
+    # Submit: PR 1 fetch succeeds but submit POST fails (422), PR 2 fetch fails (403)
+    respx.get(f"{base}/repos/ufs-community/ufs-weather-model/pulls/3472/reviews").mock(
+        return_value=httpx.Response(
+            200, json=[{"id": 101, "state": "PENDING", "user": {"login": "reviewer1"}}]
+        )
+    )
+    respx.get(f"{base}/repos/ufs-community/ufs-weather-model/pulls/3472").mock(
+        return_value=httpx.Response(200, json={"user": {"login": "other-dev"}})
+    )
+    respx.get(
+        f"{base}/repos/ufs-community/ufs-weather-model/pulls/3472/reviews/101/comments"
+    ).mock(return_value=httpx.Response(200, json=[]))
+    respx.post(
+        f"{base}/repos/ufs-community/ufs-weather-model/pulls/3472/reviews/101/events"
+    ).mock(return_value=httpx.Response(422, text="invalid event"))
+
+    rc_sub = main(
+        ["--manifest", str(manifest_path), "--submit", "--yes", "--token", "tok"]
+    )
+    assert rc_sub == 1
+
+
+@respx.mock
 def test_cli_submit_yes_auto_self_pr_and_interactive(tmp_path: Path) -> None:
     base = "https://api.github.com"
     manifest_path = _write_sample_stack(tmp_path)

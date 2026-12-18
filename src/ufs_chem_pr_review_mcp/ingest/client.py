@@ -37,13 +37,14 @@ def resolve_github_token(explicit_token: str | None = None) -> str | None:
     Resolution order:
     1. Explicitly provided token (if non-empty)
     2. UFS_PR_REVIEW_GITHUB_TOKEN environment variable
-    3. GITHUB_TOKEN environment variable
-    4. gh auth token via GitHub CLI
+    3. GH_TOKEN environment variable
+    4. GITHUB_TOKEN environment variable
+    5. gh auth token via GitHub CLI
     """
     if explicit_token and explicit_token.strip():
         return explicit_token.strip()
 
-    for var in ("UFS_PR_REVIEW_GITHUB_TOKEN", "GITHUB_TOKEN"):
+    for var in ("UFS_PR_REVIEW_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
         val = os.environ.get(var)
         if val and val.strip():
             return val.strip()

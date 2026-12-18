@@ -6,7 +6,11 @@ import httpx
 import pytest
 import respx
 
-from ufs_chem_pr_review_mcp.ingest.client import GitHubClient, _extract_next_link
+from ufs_chem_pr_review_mcp.ingest.client import (
+    GitHubClient,
+    _extract_next_link,
+    resolve_github_token,
+)
 from ufs_chem_pr_review_mcp.models.github import (
     GitHubInlineComment,
     GitHubReviewEventSubmission,
@@ -134,6 +138,15 @@ def test_client_stack_and_review_endpoints() -> None:
         assert submitted["state"] == "CHANGES_REQUESTED"
     finally:
         client.close()
+
+
+def test_resolve_github_token_prefers_gh_token_over_github_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "write_pat")
+    monkeypatch.setenv("GITHUB_TOKEN", "readonly_pat")
+    assert resolve_github_token() == "write_pat"
 
 
 if __name__ == "__main__":  # pragma: no cover

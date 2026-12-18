@@ -382,11 +382,18 @@ def resolve_pr_stack(
                         continue
                     cand_head = str((cand_pr.get("head") or {}).get("sha") or "")
                     cand_merge = str(cand_pr.get("merge_commit_sha") or "")
+                    base_repo = (cand_pr.get("base") or {}).get("repo")
+                    canonical_name = (
+                        str(base_repo["full_name"])
+                        if isinstance(base_repo, dict) and base_repo.get("full_name")
+                        else target_repo
+                    )
                     matched_pr = cand_pr
-                    resolved_repo = target_repo
+                    resolved_repo = canonical_name
                     res_method = ResolutionMethod.PR_BODY_LINK
                     if new_sha in (cand_head, cand_merge):
                         sha_matches = True
+                        node_warning = None
                         break
                     sha_matches = False
                     node_warning = (

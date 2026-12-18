@@ -28,11 +28,8 @@ from ufs_chem_pr_review_mcp.models.github import (
     parse_github_pr_url,
 )
 from ufs_chem_pr_review_mcp.models.stack import (
-    ResolutionMethod,
     ReviewSubmissionEvent,
     StackManifest,
-    StackNode,
-    StackNodeKind,
     StagedReviewRecord,
     StagedReviewsManifest,
 )
@@ -132,17 +129,8 @@ def load_single_target(
         if body_path is not None
         else resolved_payload.with_name(f"{resolved_payload.stem}_body.md")
     )
-    node = StackNode(
-        node_id=f"00_{parsed.repo}_pr{parsed.pr_number}",
-        depth=0,
-        repo=parsed.full_repo,
-        pr_number=parsed.pr_number,
-        kind=StackNodeKind.OPEN_PR,
-        resolution_method=ResolutionMethod.ROOT,
-        postable=True,
-    )
     target = PostTarget(
-        node_id=node.node_id,
+        node_id=f"00_{parsed.repo}_pr{parsed.pr_number}",
         repo=parsed.full_repo,
         pr_number=parsed.pr_number,
         payload_json_path=resolved_payload,
@@ -350,52 +338,59 @@ def run_stage(
         payload = GitHubReviewPayload.model_validate_json(
             target.payload_json_path.read_text(encoding="utf-8")
         )
-        existing = _find_user_pending_review(
-            client, target.repo, target.pr_number, auth_login
-        )
-        if existing is not None:
-            existing_id = int(cast(int, existing["id"]))
-            if on_existing_pending == "fail":
-                logger.error(
-                    "Existing PENDING review (id=%d) on %s#%d; aborting (--on-existing-pending=fail).",
-                    existing_id,
-                    target.repo,
-                    target.pr_number,
-                )
-                return 1
-            if on_existing_pending == "skip":
-                logger.warning(
-                    "Skipping %s#%d: existing PENDING review (id=%d).",
-                    target.repo,
-                    target.pr_number,
-                    existing_id,
-                )
-                records.append(
-                    StagedReviewRecord(
-                        node_id=target.node_id,
-                        repo=target.repo,
-                        pr_number=target.pr_number,
-                        review_id=existing_id,
-                        html_url=f"https://github.com/{target.repo}/pull/{target.pr_number}/files",
-                        payload_body_path=str(target.payload_body_path),
-                        staged_at=now_iso,
-                    )
-                )
-                continue
-            # replace
-            client.delete_pending_review(target.repo, target.pr_number, existing_id)
-            logger.info(
-                "Deleted prior PENDING review (id=%d) on %s#%d.",
-                existing_id,
-                target.repo,
-                target.pr_number,
+        try:
+            existing = _find_user_pending_review(
+                client, target.repo, target.pr_number, auth_login
             )
+            if existing is not None:
+                existing_id = int(cast(int, existing["id"]))
+                if on_existing_pending == "fail":
+                    logger.error(
+                        "Existing PENDING review (id=%d) on %s#%d; aborting (--on-existing-pending=fail).",
+                        existing_id,
+                        target.repo,
+                        target.pr_number,
+                    )
+                    return 1
+                if on_existing_pending == "skip":
+                    files_url = f"https://github.com/{target.repo}/pull/{target.pr_number}/files"
+                    logger.warning(
+                        "Skipping %s#%d: existing PENDING review (id=%d): %s",
+                        target.repo,
+                        target.pr_number,
+                        existing_id,
+                        files_url,
+                    )
+                    records.append(
+                        StagedReviewRecord(
+                            node_id=target.node_id,
+                            repo=target.repo,
+                            pr_number=target.pr_number,
+                            review_id=existing_id,
+                            html_url=files_url,
+                            payload_body_path=str(target.payload_body_path),
+                            staged_at=now_iso,
+                        )
+                    )
+                    continue
+                # replace
+                client.delete_pending_review(target.repo, target.pr_number, existing_id)
+                logger.info(
+                    "Deleted prior PENDING review (id=%d) on %s#%d.",
+                    existing_id,
+                    target.repo,
+                    target.pr_number,
+                )
 
-        # Guarantee pending-only inline payload (body omitted on initial pending POST)
-        pending_only = payload.model_copy(update={"body": None})
-        created = client.create_pending_review(
-            target.repo, target.pr_number, pending_only
-        )
+            # Guarantee pending-only inline payload (body omitted on initial pending POST)
+            pending_only = payload.model_copy(update={"body": None})
+            created = client.create_pending_review(
+                target.repo, target.pr_number, pending_only
+            )
+        except GitHubApiError as exc:
+            logger.error("[API ERROR] %s#%d: %s", target.repo, target.pr_number, exc)
+            errors += 1
+            continue
         review_id = int(created["id"])
         files_url = f"https://github.com/{target.repo}/pull/{target.pr_number}/files"
         records.append(
@@ -441,24 +436,29 @@ def run_submit(
     total = len(targets)
 
     for idx, target in enumerate(targets, start=1):
-        pending = _find_user_pending_review(
-            client, target.repo, target.pr_number, auth_login
-        )
-        if pending is None:
-            logger.warning(
-                "No PENDING review found for %s#%d; skipping.",
-                target.repo,
-                target.pr_number,
+        try:
+            pending = _find_user_pending_review(
+                client, target.repo, target.pr_number, auth_login
             )
-            continue
+            if pending is None:
+                logger.warning(
+                    "No PENDING review found for %s#%d; skipping.",
+                    target.repo,
+                    target.pr_number,
+                )
+                continue
 
-        review_id = int(cast(int, pending["id"]))
-        pr_data = client.get_pull_request(target.repo, target.pr_number)
-        pr_author = str((pr_data.get("user") or {}).get("login") or "")
-        is_self_pr = pr_author.lower() == auth_login.lower()
-        inline_comments = client.get_review_comments(
-            target.repo, target.pr_number, review_id
-        )
+            review_id = int(cast(int, pending["id"]))
+            pr_data = client.get_pull_request(target.repo, target.pr_number)
+            pr_author = str((pr_data.get("user") or {}).get("login") or "")
+            is_self_pr = pr_author.lower() == auth_login.lower()
+            inline_comments = client.get_review_comments(
+                target.repo, target.pr_number, review_id
+            )
+        except GitHubApiError as exc:
+            logger.error("[API ERROR] %s#%d: %s", target.repo, target.pr_number, exc)
+            errors += 1
+            continue
 
         body_text = (
             target.payload_body_path.read_text(encoding="utf-8").strip()
@@ -505,16 +505,26 @@ def run_submit(
             chosen_event = cast(ReviewSubmissionEvent, selection)
 
         submission = GitHubReviewEventSubmission(event=chosen_event, body=body_text)
-        client.submit_pending_review(
-            target.repo, target.pr_number, review_id, submission
+        try:
+            submitted = client.submit_pending_review(
+                target.repo, target.pr_number, review_id, submission
+            )
+        except GitHubApiError as exc:
+            logger.error("[API ERROR] %s#%d: %s", target.repo, target.pr_number, exc)
+            errors += 1
+            continue
+        pr_url = str(
+            submitted.get("html_url")
+            or f"https://github.com/{target.repo}/pull/{target.pr_number}"
         )
         logger.info(
-            "Submitted review id=%d on %s#%d as %s (%d inline comment(s)).",
+            "Submitted review id=%d on %s#%d as %s (%d inline comment(s)): %s",
             review_id,
             target.repo,
             target.pr_number,
             chosen_event,
             len(inline_comments),
+            pr_url,
         )
 
     return 1 if errors > 0 else 0

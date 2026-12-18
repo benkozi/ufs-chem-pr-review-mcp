@@ -461,14 +461,14 @@ def test_resolve_pr_stack_edge_cases_drift_cycles_depth_and_errors() -> None:
             json={
                 "number": 5,
                 "state": "open",
-                "base": {"sha": s0},
+                "base": {"sha": s0, "repo": {"full_name": "Community-Org/sub1"}},
                 "head": {"sha": s4},
                 "body": "https://github.com/org/sub3/pull/7",
             },
         )
     )
-    # Fetching files for community-org/sub1#5 fails -> warning appended
-    respx.get(f"{base}/repos/community-org/sub1/pulls/5/files").mock(
+    # Fetching files for Community-Org/sub1#5 fails -> warning appended
+    respx.get(f"{base}/repos/Community-Org/sub1/pulls/5/files").mock(
         return_value=httpx.Response(500, text="boom")
     )
     # sub2 repo info fails, commits/pulls fails, compare fails -> UNREACHABLE
@@ -486,7 +486,8 @@ def test_resolve_pr_stack_edge_cases_drift_cycles_depth_and_errors() -> None:
     finally:
         client.close()
 
-    sub1_node = next(n for n in manifest.nodes if n.repo == "community-org/sub1")
+    sub1_node = next(n for n in manifest.nodes if n.repo == "Community-Org/sub1")
+    assert "Community-Org" in manifest.required_orgs
     assert sub1_node.sha_matches_pr_head is False
     assert sub1_node.warning is not None
     assert "Parent gitlink points to" in sub1_node.warning
@@ -579,6 +580,90 @@ def test_resolve_pr_stack_max_depth_and_gitmodules_error_and_fork_head_error() -
     finally:
         client2.close()
     assert any("Could not fetch .gitmodules" in w for w in manifest2.warnings)
+
+
+@respx.mock
+def test_resolve_pr_stack_clears_stale_warning_when_later_candidate_matches() -> None:
+    base = "https://api.github.com"
+    s0 = "0" * 40
+    s1 = "1" * 40
+    s2 = "2" * 40
+    s_other = "9" * 40
+
+    respx.get(f"{base}/repos/org/root/pulls/1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "number": 1,
+                "state": "open",
+                "base": {"sha": s0},
+                "head": {"sha": s1},
+                "body": "https://github.com/org/sub/pull/10\nhttps://github.com/org/sub/pull/11",
+            },
+        )
+    )
+    respx.get(f"{base}/repos/org/root/pulls/1/files").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "filename": "sub",
+                    "patch": f"-Subproject commit {s0}\n+Subproject commit {s2}",
+                }
+            ],
+        )
+    )
+    respx.get(f"{base}/repos/org/root/contents/.gitmodules").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "encoding": "base64",
+                "content": _b64(
+                    '[submodule "sub"]\n\tpath = sub\n\turl = https://github.com/org/sub.git\n'
+                ),
+            },
+        )
+    )
+    respx.get(f"{base}/repos/org/sub").mock(
+        return_value=httpx.Response(200, json={"fork": False})
+    )
+    respx.get(f"{base}/repos/org/sub/pulls/10").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "number": 10,
+                "state": "open",
+                "base": {"sha": s0},
+                "head": {"sha": s_other},
+            },
+        )
+    )
+    respx.get(f"{base}/repos/org/sub/pulls/11").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "number": 11,
+                "state": "open",
+                "base": {"sha": s0},
+                "head": {"sha": s2},
+            },
+        )
+    )
+    respx.get(f"{base}/repos/org/sub/pulls/11/files").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+
+    client = GitHubClient(token="tok")
+    try:
+        manifest = resolve_pr_stack(client, "org/root#1", max_depth=2)
+    finally:
+        client.close()
+
+    sub_node = next(n for n in manifest.nodes if n.repo == "org/sub")
+    assert sub_node.pr_number == 11
+    assert sub_node.sha_matches_pr_head is True
+    assert sub_node.warning is None
+    assert manifest.warnings == []
 
 
 @pytest.mark.asyncio
