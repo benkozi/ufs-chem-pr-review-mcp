@@ -2,7 +2,7 @@
 
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 DDL_STATEMENTS = [
     """
@@ -11,11 +11,15 @@ DDL_STATEMENTS = [
         name TEXT NOT NULL UNIQUE,
         url TEXT NOT NULL,
         default_branch TEXT NOT NULL DEFAULT 'main',
+        domain TEXT NOT NULL DEFAULT 'chem',
+        tier TEXT NOT NULL DEFAULT 'core',
+        base_weight REAL NOT NULL DEFAULT 1.0,
         last_synced_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
     """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_name_nocase ON repositories(LOWER(name));",
     """
     CREATE TABLE IF NOT EXISTS pull_requests (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,6 +96,87 @@ DDL_STATEMENTS = [
 ]
 
 
+def _migrate_v1_to_v2(cursor: sqlite3.Cursor) -> None:
+    """Migrate a v1 database to v2: add repo metadata columns and deduplicate case-variant repos."""
+    cursor.execute("PRAGMA table_info(repositories);")
+    existing_cols = {str(row[1]) for row in cursor.fetchall()}
+
+    if "domain" not in existing_cols:
+        cursor.execute(
+            "ALTER TABLE repositories ADD COLUMN domain TEXT NOT NULL DEFAULT 'chem';"
+        )
+    if "tier" not in existing_cols:
+        cursor.execute(
+            "ALTER TABLE repositories ADD COLUMN tier TEXT NOT NULL DEFAULT 'core';"
+        )
+    if "base_weight" not in existing_cols:
+        cursor.execute(
+            "ALTER TABLE repositories ADD COLUMN base_weight REAL NOT NULL DEFAULT 1.0;"
+        )
+
+    # Deduplicate case-only duplicate repository rows (e.g. noaa-emc/HELM vs NOAA-EMC/HELM)
+    cursor.execute(
+        """
+        SELECT LOWER(name) AS lname
+        FROM repositories
+        GROUP BY LOWER(name)
+        HAVING COUNT(*) > 1;
+        """
+    )
+    dup_groups = [str(row[0]) for row in cursor.fetchall()]
+
+    for lname in dup_groups:
+        cursor.execute(
+            """
+            SELECT r.id, COUNT(pr.id) AS pr_count
+            FROM repositories r
+            LEFT JOIN pull_requests pr ON pr.repo_id = r.id
+            WHERE LOWER(r.name) = ?
+            GROUP BY r.id
+            ORDER BY pr_count DESC, r.id ASC;
+            """,
+            (lname,),
+        )
+        repo_rows = cursor.fetchall()
+        canonical_id = int(repo_rows[0][0])
+
+        for dup_row in repo_rows[1:]:
+            dup_id = int(dup_row[0])
+            cursor.execute(
+                "SELECT id, pr_number FROM pull_requests WHERE repo_id = ?;",
+                (dup_id,),
+            )
+            dup_prs = cursor.fetchall()
+            for dup_pr_id_raw, pr_number_raw in dup_prs:
+                dup_pr_id = int(dup_pr_id_raw)
+                pr_number = int(pr_number_raw)
+                cursor.execute(
+                    "SELECT id FROM pull_requests WHERE repo_id = ? AND pr_number = ?;",
+                    (canonical_id, pr_number),
+                )
+                canon_pr = cursor.fetchone()
+                if canon_pr is not None:
+                    canon_pr_id = int(canon_pr[0])
+                    cursor.execute(
+                        "UPDATE review_comments SET pr_id = ? WHERE pr_id = ?;",
+                        (canon_pr_id, dup_pr_id),
+                    )
+                    cursor.execute(
+                        "DELETE FROM pull_requests WHERE id = ?;",
+                        (dup_pr_id,),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE pull_requests SET repo_id = ? WHERE id = ?;",
+                        (canonical_id, dup_pr_id),
+                    )
+            cursor.execute("DELETE FROM repositories WHERE id = ?;", (dup_id,))
+
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_name_nocase ON repositories(LOWER(name));"
+    )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Initialize database schema, foreign keys, and WAL journal mode."""
     cursor = conn.cursor()
@@ -99,10 +184,14 @@ def init_db(conn: sqlite3.Connection) -> None:
     cursor.execute("PRAGMA foreign_keys = ON;")
 
     cursor.execute("PRAGMA user_version;")
-    current_version = cursor.fetchone()[0]
+    current_version = int(cursor.fetchone()[0])
 
-    if current_version < CURRENT_SCHEMA_VERSION:
+    if current_version < 1:
         for stmt in DDL_STATEMENTS:
             cursor.execute(stmt)
+        cursor.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION};")
+        conn.commit()
+    elif current_version < 2:
+        _migrate_v1_to_v2(cursor)
         cursor.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION};")
         conn.commit()

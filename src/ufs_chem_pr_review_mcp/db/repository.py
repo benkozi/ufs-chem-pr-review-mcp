@@ -10,6 +10,8 @@ from ufs_chem_pr_review_mcp.db.schema import init_db
 from ufs_chem_pr_review_mcp.logs import get_logger
 from ufs_chem_pr_review_mcp.models.common import (
     DiffFollowUpStatus,
+    RepoDomain,
+    RepoTier,
     ReviewCategory,
     SupportedLanguage,
 )
@@ -92,10 +94,28 @@ class ReviewDatabase:
         self.db_path = db_path.expanduser()
         self.read_only = read_only
         self.create_if_missing = create_if_missing
+        self._v2_repo_columns: bool | None = None
         if self.create_if_missing:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         elif not self.db_path.is_file():
             raise FileNotFoundError(f"SQLite database not found: {self.db_path}")
+
+    def _has_v2_repo_columns(self, conn: sqlite3.Connection) -> bool:
+        """Check whether the repositories table includes v2 domain/tier/base_weight columns."""
+        if self._v2_repo_columns is not None:
+            return self._v2_repo_columns
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA table_info(repositories);")
+        cols = {str(row[1]) for row in cursor.fetchall()}
+        has_v2 = {"domain", "tier", "base_weight"}.issubset(cols)
+        self._v2_repo_columns = has_v2
+        if not has_v2:
+            logger.warning(
+                "Review database %s is on schema v1 (missing domain/tier/base_weight columns); "
+                "falling back to defaults. Run 'ufs-chem-pr-review-sync' to migrate to v2.",
+                self.db_path,
+            )
+        return has_v2
 
     def get_connection(self) -> sqlite3.Connection:
         """Create and return a new SQLite database connection."""
@@ -118,6 +138,7 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             init_db(conn)
+            self._v2_repo_columns = None
         finally:
             conn.close()
 
@@ -131,37 +152,81 @@ class ReviewDatabase:
             conn.close()
 
     def upsert_repository(
-        self, name: str, url: str, default_branch: str = "main"
+        self,
+        name: str,
+        url: str,
+        default_branch: str = "main",
+        domain: RepoDomain = RepoDomain.CHEM,
+        tier: RepoTier = RepoTier.CORE,
+        base_weight: float = 1.0,
     ) -> int:
-        """Insert or update a repository record."""
+        """Insert or update a repository record (case-insensitive on name)."""
         now = datetime.now(timezone.utc).isoformat()
         conn = self.get_connection()
         try:
             cursor = conn.cursor()
             cursor.execute(
-                """
-                INSERT INTO repositories (name, url, default_branch, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                    url = excluded.url,
-                    default_branch = excluded.default_branch,
-                    updated_at = excluded.updated_at
-                RETURNING id;
-                """,
-                (name, url, default_branch, now, now),
+                "SELECT id FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (name,),
             )
-            row = cursor.fetchone()
+            existing = cursor.fetchone()
+            if existing is not None:
+                repo_id = int(existing["id"])
+                cursor.execute(
+                    """
+                    UPDATE repositories
+                    SET name = ?, url = ?, default_branch = ?,
+                        domain = ?, tier = ?, base_weight = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        name,
+                        url,
+                        default_branch,
+                        domain.value,
+                        tier.value,
+                        base_weight,
+                        now,
+                        repo_id,
+                    ),
+                )
+            else:
+                cursor.execute(
+                    """
+                    INSERT INTO repositories (
+                        name, url, default_branch, domain, tier, base_weight,
+                        created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING id;
+                    """,
+                    (
+                        name,
+                        url,
+                        default_branch,
+                        domain.value,
+                        tier.value,
+                        base_weight,
+                        now,
+                        now,
+                    ),
+                )
+                repo_id = int(cursor.fetchone()["id"])
             conn.commit()
-            return int(row["id"])
+            return repo_id
         finally:
             conn.close()
 
     def get_repository(self, name: str) -> dict[str, str] | None:
-        """Fetch repository details by name."""
+        """Fetch repository details by name (case-insensitive)."""
         conn = self.get_connection()
         try:
+            has_v2 = self._has_v2_repo_columns(conn)
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM repositories WHERE name = ?;", (name,))
+            cursor.execute(
+                "SELECT * FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (name,),
+            )
             row = cursor.fetchone()
             if not row:
                 return None
@@ -170,6 +235,9 @@ class ReviewDatabase:
                 "name": str(row["name"]),
                 "url": str(row["url"]),
                 "default_branch": str(row["default_branch"]),
+                "domain": str(row["domain"]) if has_v2 else RepoDomain.CHEM.value,
+                "tier": str(row["tier"]) if has_v2 else RepoTier.CORE.value,
+                "base_weight": str(row["base_weight"]) if has_v2 else "1.0",
                 "last_synced_at": str(row["last_synced_at"])
                 if row["last_synced_at"]
                 else "",
@@ -181,6 +249,7 @@ class ReviewDatabase:
         """List all tracked repositories."""
         conn = self.get_connection()
         try:
+            has_v2 = self._has_v2_repo_columns(conn)
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM repositories ORDER BY name ASC;")
             rows = cursor.fetchall()
@@ -189,6 +258,9 @@ class ReviewDatabase:
                     "name": str(r["name"]),
                     "url": str(r["url"]),
                     "default_branch": str(r["default_branch"]),
+                    "domain": str(r["domain"]) if has_v2 else RepoDomain.CHEM.value,
+                    "tier": str(r["tier"]) if has_v2 else RepoTier.CORE.value,
+                    "base_weight": str(r["base_weight"]) if has_v2 else "1.0",
                     "last_synced_at": str(r["last_synced_at"])
                     if r["last_synced_at"]
                     else "",
@@ -199,14 +271,35 @@ class ReviewDatabase:
             conn.close()
 
     def update_repo_synced_at(self, name: str, synced_at: datetime) -> None:
-        """Update last_synced_at timestamp for a repository."""
+        """Update last_synced_at timestamp for a repository (case-insensitive)."""
         conn = self.get_connection()
         try:
             conn.execute(
-                "UPDATE repositories SET last_synced_at = ?, updated_at = ? WHERE name = ?;",
+                "UPDATE repositories SET last_synced_at = ?, updated_at = ? WHERE LOWER(name) = LOWER(?);",
                 (synced_at.isoformat(), synced_at.isoformat(), name),
             )
             conn.commit()
+        finally:
+            conn.close()
+
+    def get_repo_pr_watermarks(self, repo_name: str) -> dict[int, tuple[str, str]]:
+        """Return mapping of pr_number -> (state, updated_at_iso) for incremental sync."""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT pr.pr_number, pr.state, pr.updated_at
+                FROM pull_requests pr
+                JOIN repositories r ON pr.repo_id = r.id
+                WHERE LOWER(r.name) = LOWER(?);
+                """,
+                (repo_name,),
+            )
+            return {
+                int(row["pr_number"]): (str(row["state"]), str(row["updated_at"]))
+                for row in cursor.fetchall()
+            }
         finally:
             conn.close()
 
@@ -228,7 +321,10 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id FROM repositories WHERE name = ?;", (repo_name,))
+            cursor.execute(
+                "SELECT id FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (repo_name,),
+            )
             repo_row = cursor.fetchone()
             if not repo_row:
                 raise ValueError(f"Repository not registered: {repo_name}")
@@ -284,7 +380,7 @@ class ReviewDatabase:
                 SELECT pr.*, r.name as repo_name
                 FROM pull_requests pr
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ?;
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ?;
                 """,
                 (repo_name, pr_number),
             )
@@ -341,7 +437,7 @@ class ReviewDatabase:
                 """
                 SELECT pr.id FROM pull_requests pr
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ?;
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ?;
                 """,
                 (repo_name, pr_number),
             )
@@ -411,7 +507,7 @@ class ReviewDatabase:
                 FROM review_comments rc
                 JOIN pull_requests pr ON rc.pr_id = pr.id
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ?
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ?
                 ORDER BY rc.created_at ASC;
                 """,
                 (repo_name, pr_number),
@@ -446,7 +542,7 @@ class ReviewDatabase:
                 params.append(sanitized)
 
             if repo:
-                clauses.append("r.name = ?")
+                clauses.append("LOWER(r.name) = LOWER(?)")
                 params.append(repo)
             if language:
                 clauses.append("rc.language = ?")
@@ -558,7 +654,7 @@ class ReviewDatabase:
                 FROM repositories r
                 LEFT JOIN pull_requests pr ON pr.repo_id = r.id
                 LEFT JOIN review_comments rc ON rc.pr_id = pr.id
-                WHERE r.name = ?;
+                WHERE LOWER(r.name) = LOWER(?);
                 """,
                 (repo_name,),
             )
@@ -585,7 +681,7 @@ class ReviewDatabase:
                 FROM review_comments rc
                 JOIN pull_requests pr ON rc.pr_id = pr.id
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ?
+                WHERE LOWER(r.name) = LOWER(?)
                 GROUP BY rc.author_login
                 ORDER BY cnt DESC
                 LIMIT 5;
@@ -652,7 +748,10 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id FROM repositories WHERE name = ?;", (repo_name,))
+            cursor.execute(
+                "SELECT id FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (repo_name,),
+            )
             repo_row = cursor.fetchone()
             now = datetime.now(timezone.utc).isoformat()
             if not repo_row:
@@ -803,7 +902,7 @@ class ReviewDatabase:
                 FROM review_comments rc
                 JOIN pull_requests pr ON rc.pr_id = pr.id
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ? AND rc.comment_node_id LIKE 'local-review:%';
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ? AND rc.comment_node_id LIKE 'local-review:%';
                 """,
                 (repo_name, pr_number),
             )
