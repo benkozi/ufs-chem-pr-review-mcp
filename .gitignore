@@ -228,4 +228,11 @@ scratch/
 # Superpowers local state
 .superpowers/
 
+# External SQLite review databases (never commit to VCS)
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+data/
+
 .DS_Store

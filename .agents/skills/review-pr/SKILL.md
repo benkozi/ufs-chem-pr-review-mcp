@@ -27,25 +27,35 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
 ## Autonomous Multi-Lens Review Pipeline
 
 
-### Phase 0: Freshness Verification & Target-Repo-Only Incremental Sync
+### Phase 0: Freshness Verification & Target-Repo-Only Incremental Sync (Optional External DB)
 1. Parse the PR URL into `owner/repo` and `pr_number`.
-2. Inspect `data/ufs_chem_reviews.sqlite3` to check the latest indexed review timestamp for `target_repo`:
+2. Check whether an external review database is configured via `UFS_PR_REVIEW_DB_PATH`:
    ```bash
-   python3 -c "
-   import sqlite3
-   con = sqlite3.connect('data/ufs_chem_reviews.sqlite3')
-   cur = con.cursor()
-   row = cur.execute('''
-       SELECT max(c.created_at)
-       FROM review_comments c
-       JOIN pull_requests p ON c.pr_id = p.id
-       JOIN repositories r ON p.repo_id = r.id
-       WHERE r.name = ?
-   ''', ('${TARGET_REPO}',)).fetchone()
-   print(row[0] if row and row[0] else 'NONE')
-   "
+   if [ -n "${UFS_PR_REVIEW_DB_PATH:-}" ] && [ -f "${UFS_PR_REVIEW_DB_PATH}" ]; then
+     echo "DB_AVAILABLE:${UFS_PR_REVIEW_DB_PATH}"
+   else
+     echo "DB_LESS_MODE"
+   fi
    ```
-3. **Target-Repo-Only Scraping Policy**: Because the review database already holds substantial cross-repository history, **never** scrape all configured repositories during `review-pr` (only run a full multi-repo scrape when the user explicitly requests syncing all repositories).
+   - **If `DB_LESS_MODE`**: Log that the review is running in **DB-less mode** (`UFS_PR_REVIEW_DB_PATH` is unset or does not exist), **skip Phase 0 sync cleanly without creating a database**, and proceed directly to Phase 1.
+   - **If `DB_AVAILABLE`**: Inspect `${UFS_PR_REVIEW_DB_PATH}` (read-only) to check the latest indexed review timestamp for `target_repo`:
+     ```bash
+     uv run python -c "
+     import os, pathlib, sqlite3
+     db = pathlib.Path(os.environ['UFS_PR_REVIEW_DB_PATH']).expanduser().resolve()
+     con = sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True)
+     cur = con.cursor()
+     row = cur.execute('''
+         SELECT max(c.created_at)
+         FROM review_comments c
+         JOIN pull_requests p ON c.pr_id = p.id
+         JOIN repositories r ON p.repo_id = r.id
+         WHERE r.name = ?
+     ''', ('${TARGET_REPO}',)).fetchone()
+     print(row[0] if row and row[0] else 'NONE')
+     "
+     ```
+3. **Target-Repo-Only Scraping Policy (when external DB is writable)**: Because an external review database may already hold substantial cross-repository history, **never** scrape all configured repositories during `review-pr` (only run a full multi-repo scrape when the user explicitly requests syncing all repositories) and **never** pass `--create-db`.
    - If the timestamp for `<target_repo>` is older than 24 hours, or if `<target_repo>` has not been indexed yet, run an incremental sync scoped strictly to the target repository:
      ```bash
      uv run ufs-chem-pr-review-sync --repo <target_repo>
@@ -70,7 +80,7 @@ Call the MCP tool `evaluate_pr` on the `ufs-chem-pr-review` MCP server (via `cal
   2. Ingests all submitted inline review comments (`/pulls/{pr}/comments`).
   3. Ingests conversation thread and issue discussions (`/issues/{pr}/comments`).
   4. Ingests unsubmitted pending review draft comments (`/pulls/{pr}/reviews` -> `state == "PENDING"`).
-  5. Queries `data/ufs_chem_reviews.sqlite3` using FTS5 for ranked historical review precedents.
+  5. When `UFS_PR_REVIEW_DB_PATH` is configured, queries the external SQLite database using FTS5 for ranked historical review precedents (or returns `historical_matches: []` in DB-less mode).
   6. Executes automated Ponytail and UFS-Chem domain rules, returning the structured `ReviewContextResponse` payload.
 
 **Pinned Revision, Logical File Grouping & Untrusted Data Guardrail** *(from `github/awesome-copilot` `extensions/pr-review`)*:
@@ -307,8 +317,8 @@ For every finding:
    - Database Ingestion status (number of findings recorded to historical database).
    - Clickable file links to the generated review markdown artifact, `review_payload.json`, and `review_payload_body.md`, plus the copy-pasteable `gh api` command to stage the pending review on GitHub.
 
-### Phase 8: Immediate Database Ingestion & Pending-Only `review_payload.json` Generation (Default Hook)
-Immediately after generating the review report, the agent automatically persists all actionable review findings into the local historical review database (`data/ufs_chem_reviews.sqlite3`) **and** writes a pending-only GitHub REST API payload (`review_payload.json`) alongside the markdown report:
+### Phase 8: Immediate Database Ingestion (When Configured) & Pending-Only `review_payload.json` Generation (Default Hook)
+Immediately after generating the review report, invoke `record_review_comments` to write a pending-only GitHub REST API payload (`review_payload.json` + `review_payload_body.md`) alongside the markdown report — and, when `UFS_PR_REVIEW_DB_PATH` is configured and writable, persist all actionable review findings into the external historical review database:
 
 1. **Invoke `record_review_comments`**:
    Call the `record_review_comments` tool on the `ufs-chem-pr-review` MCP server (via `call_mcp_tool` or directly):
@@ -337,7 +347,7 @@ Immediately after generating the review report, the agent automatically persists
      *(Always provide `"diff_text"` from the Phase 2 evaluate_pr response or allow the tool to auto-fetch it so file-level and out-of-diff findings are anchored to the first available right-side diff line of their modified file — or the first modified file in the PR diff for PR-wide/unmodified-file findings — aggregated into at most one inline comment per anchor line with visible titles and collapsed `<details>` bodies and any ` ```suggestion ` fences demoted to plain code blocks, strictly preventing GitHub HTTP 422 `Line could not be resolved` errors on `gh api POST`. Always supply `"model_vendor"`, `"model_name"`, `"thinking_effort"` (e.g., `"Low"`, `"Medium"`, `"High"`), `"haiku"` (a 3-line 5-7-5 haiku inspired by the PR contents, rendered as an italic blockquote above the `Overview` heading, auto-extracted from Section 1 `### Haiku` if omitted), `"overview"` (a standalone prose paragraph — **never a bullet** — rendered at the top of the collapsible `Overview` `<details>` block, auto-extracted from Section 1 `### Overview` if omitted), and `"executive_summary"` (**max 5 bullets** for verdict, findings, and CI — do NOT put the Overview inside `executive_summary`) so `review_payload_body.md` contains the complete top-level review summary message ready to paste into GitHub. Whenever the PR updates submodule hashes, ensure Section 3 includes `### Updated Submodule CI Status` (or pass `"submodule_ci_report"` directly) so it is automatically included in `review_payload_body.md`.)*
 2. **Under the Hood Execution**:
    - The MCP tool parses all P0, P1, P2, and P3 findings, line ranges (`start_line` and `line` from `Recommended Post Location` / `Location`), `- **Summary**:` human-friendly summaries (rendered visibly with the `**[P* - <Label>]**` badge above a collapsed `<details><summary><b>Detail</b></summary>...</details>` block), and ````suggestion```` blocks (kept outside `<details>` for 1-click commits) directly from the report file.
-   - Computes deterministic synthetic node IDs (`local-review:<repo>#<pr>:<path>:<line>:<hash>`) and upserts the findings into `data/ufs_chem_reviews.sqlite3` (immediately indexed into `comments_fts` via the `comments_ai` FTS5 trigger).
+   - When `UFS_PR_REVIEW_DB_PATH` is configured and writable (`database_enabled: true`), computes deterministic synthetic node IDs (`local-review:<repo>#<pr>:<path>:<line>:<hash>`) and upserts the findings into the external SQLite database (immediately indexed into `comments_fts` via the `comments_ai` FTS5 trigger). In DB-less or read-only mode (`database_enabled: false`), skips SQLite writes cleanly while still generating `review_payload.json` and `review_payload_body.md`.
    - **Writes `<target_output_dir>/review_payload.json` and `<target_output_dir>/review_payload_body.md`**: Serializes a `GitHubReviewPayload` (inline comments only, omitting `"body"` — including file-level and out-of-diff findings anchored to the first available diff line with max one comment per anchor line and collapsed `<details>` per finding) in the same directory as `review_file_path`, and writes the review summary body (provenance header + AI model/vendor/thinking-effort attribution + PR-inspired haiku above the `Overview` heading + collapsible `Overview` `<details>` section with prose paragraph and max 5 bullets + explicit collapsible `Updated Submodule CI Status` `<details>` section, plus a fallback `File-Level & Out-of-Diff Findings` `<details>` section only when no diff hunks exist) to `review_payload_body.md` for copy-pasting into the GitHub review comment box on submission.
    - **Machine-Generated Provenance, SI Model/Thinking Effort, Haiku, Overview & Submodule CI Notice**: The top of `review_payload_body.md` MUST contain the provenance comment header, the AI model + vendor + thinking effort used for the review, a 3-line (5-7-5) haiku inspired by the contents of the PR directly above the `Overview` heading, the collapsible `Overview` `<details>` section (opening with a **non-bullet prose paragraph** of at most 5 sentences, followed by **at most 5 bullets**), and an explicit collapsible `Updated Submodule CI Status` `<details>` section (always included; states `No submodules present or updated.` when none are present or updated):
      ```markdown

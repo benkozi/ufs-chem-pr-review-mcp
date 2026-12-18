@@ -1,6 +1,7 @@
 """Unit tests for MCP server tools, resources, and prompts."""
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -31,7 +32,7 @@ def _res_text(res: Any) -> str:
 
 @pytest.fixture
 def mcp_server_fixture(tmp_db_path: Path) -> FastMCP:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     db.upsert_repository(
         "ufs-community/CATChem", "https://github.com/ufs-community/CATChem", "develop"
@@ -615,3 +616,144 @@ def test_server_main_entrypoint(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     server_main()
     mock_mcp.run.assert_called_once_with(transport="stdio")
+
+
+@pytest.mark.asyncio
+async def test_db_less_mode_when_env_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
+    cfg_file = tmp_path / "repositories.yaml"
+    cfg_file.write_text(
+        """
+repositories:
+  - name: ufs-community/CATChem
+    url: https://github.com/ufs-community/CATChem
+    default_branch: develop
+    enabled: true
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("UFS_CHEM_CONFIG_FILE", str(cfg_file))
+
+    server = create_mcp_server()
+
+    # evaluate_diff works in DB-less mode
+    diff_text = "diff --git a/chem/rates.F90 b/chem/rates.F90\n--- a/chem/rates.F90\n+++ b/chem/rates.F90\n@@ -1,2 +1,3 @@\n+  rate = 1.0 * temp\n"
+    eval_res = await server.call_tool(
+        "evaluate_diff",
+        {"diff_text": diff_text, "output_format": "json"},
+    )
+    eval_data = json.loads(_tool_text(eval_res))
+    assert eval_data["database_enabled"] is False
+    assert eval_data["historical_matches"] == []
+    assert len(eval_data["domain_findings"]) >= 1
+
+    # search_review_history returns DatabaseUnavailableResponse
+    search_res = await server.call_tool("search_review_history", {"query": "rate"})
+    search_data = json.loads(_tool_text(search_res))
+    assert search_data["database_enabled"] is False
+    assert search_data["tool"] == "search_review_history"
+    assert search_data["configured_env_var"] == "UFS_PR_REVIEW_DB_PATH"
+
+    # get_repo_review_stats returns DatabaseUnavailableResponse
+    stats_res = await server.call_tool(
+        "get_repo_review_stats", {"repo": "ufs-community/CATChem"}
+    )
+    stats_data = json.loads(_tool_text(stats_res))
+    assert stats_data["database_enabled"] is False
+    assert stats_data["tool"] == "get_repo_review_stats"
+
+    # ufs-chem://repositories falls back to repositories.yaml
+    repos_res = await server.read_resource("ufs-chem://repositories")
+    repos_data = json.loads(_res_text(repos_res))
+    assert len(repos_data) == 1
+    assert repos_data[0]["name"] == "ufs-community/CATChem"
+    assert repos_data[0]["last_synced_at"] == ""
+
+
+@pytest.mark.asyncio
+async def test_db_less_repositories_missing_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
+    monkeypatch.setenv("UFS_CHEM_CONFIG_FILE", str(tmp_path / "missing.yaml"))
+    server = create_mcp_server()
+    repos_res = await server.read_resource("ufs-chem://repositories")
+    assert json.loads(_res_text(repos_res)) == []
+
+
+@pytest.mark.asyncio
+async def test_missing_or_corrupt_db_falls_back_to_db_less_without_creating(
+    tmp_path: Path,
+) -> None:
+    # Non-existent path must NOT be created
+    missing_path = tmp_path / "no_dir" / "missing.sqlite3"
+    server_missing = create_mcp_server(db_path=missing_path)
+    assert not missing_path.exists()
+    assert not missing_path.parent.exists()
+    res = await server_missing.call_tool("search_review_history", {"query": "x"})
+    assert json.loads(_tool_text(res))["database_enabled"] is False
+
+    # Corrupt non-SQLite file falls back cleanly
+    corrupt_path = tmp_path / "corrupt.sqlite3"
+    corrupt_path.write_text("not a sqlite database", encoding="utf-8")
+    server_corrupt = create_mcp_server(db_path=corrupt_path)
+    res_corrupt = await server_corrupt.call_tool(
+        "get_repo_review_stats", {"repo": "ufs-community/CATChem"}
+    )
+    assert json.loads(_tool_text(res_corrupt))["database_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_readonly_external_db_allows_reads_and_skips_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "ro_reviews.sqlite3"
+    db = ReviewDatabase(db_file, create_if_missing=True)
+    db.init_schema()
+    db.upsert_repository("ufs-community/CATChem", "https://example.com", "develop")
+    db.checkpoint()
+
+    monkeypatch.setattr("ufs_chem_pr_review_mcp.server.os.access", lambda p, m: False)
+    server = create_mcp_server(db_path=db_file)
+
+    # Reads work
+    repos_res = await server.read_resource("ufs-chem://repositories")
+    repos_data = json.loads(_res_text(repos_res))
+    assert len(repos_data) == 1
+    assert repos_data[0]["name"] == "ufs-community/CATChem"
+
+    # record_review_comments skips DB write but still writes review_payload.json
+    payload_path = tmp_path / "review_payload.json"
+    rec_res = await server.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CATChem",
+            "pr_number": 99,
+            "comments": [{"path": "chem/rates.F90", "line": 10, "body": "Fix kind"}],
+            "payload_output_path": str(payload_path),
+            "diff_text": "diff --git a/chem/rates.F90 b/chem/rates.F90\n--- a/chem/rates.F90\n+++ b/chem/rates.F90\n@@ -8,4 +8,4 @@\n+  x = 1.0\n",
+        },
+    )
+    rec_data = json.loads(_tool_text(rec_res))
+    assert rec_data["database_enabled"] is False
+    assert rec_data["inserted_count"] == 0
+    assert rec_data["db_path"] == str(db_file)
+    assert payload_path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_readonly_empty_sqlite_falls_back_to_db_less(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_db = tmp_path / "empty.sqlite3"
+    sqlite3.connect(empty_db).close()
+
+    monkeypatch.setattr("ufs_chem_pr_review_mcp.server.os.access", lambda p, m: False)
+    server = create_mcp_server(db_path=empty_db)
+
+    res = await server.call_tool("search_review_history", {"query": "rate"})
+    data = json.loads(_tool_text(res))
+    assert data["database_enabled"] is False
+    assert data["tool"] == "search_review_history"

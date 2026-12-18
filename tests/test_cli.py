@@ -63,6 +63,7 @@ repositories:
             str(cfg_file),
             "--db",
             str(db_file),
+            "--create-db",
             "--token",
             "mock_token",
             "--repo",
@@ -95,6 +96,7 @@ repositories:
             str(cfg_file),
             "--db",
             str(db_file),
+            "--create-db",
             "--token",
             "mock_token",
         ]
@@ -128,6 +130,7 @@ repositories:
             str(cfg_file),
             "--db",
             str(db_file),
+            "--create-db",
             "--token",
             "mock_token",
         ]
@@ -195,6 +198,96 @@ repositories:
             str(cfg_file),
             "--db",
             str(db_file),
+            "--create-db",
         ]
     )
     assert ret == 0
+
+
+@pytest.fixture
+def single_repo_cfg(tmp_path: Path) -> Path:
+    cfg_file = tmp_path / "repos.yaml"
+    cfg_file.write_text(
+        """
+repositories:
+  - name: test/repoA
+    url: https://github.com/test/repoA
+    default_branch: main
+    enabled: true
+""",
+        encoding="utf-8",
+    )
+    return cfg_file
+
+
+def test_cli_requires_db_path(
+    single_repo_cfg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(single_repo_cfg), "--token", "mock_token"])
+    assert exc_info.value.code == 1
+
+
+def test_cli_refuses_implicit_db_creation(
+    tmp_path: Path, single_repo_cfg: Path
+) -> None:
+    db_file = tmp_path / "does_not_exist.sqlite3"
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--config",
+                str(single_repo_cfg),
+                "--db",
+                str(db_file),
+                "--token",
+                "mock_token",
+            ]
+        )
+    assert exc_info.value.code == 1
+    assert not db_file.exists()
+
+
+def test_cli_existing_db_with_and_without_create_flag(
+    tmp_path: Path, single_repo_cfg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
+
+    db_file = tmp_path / "existing.sqlite3"
+    ReviewDatabase(db_file, create_if_missing=True).init_schema()
+    monkeypatch.setenv("UFS_PR_REVIEW_DB_PATH", str(db_file))
+    monkeypatch.setattr(
+        "ufs_chem_pr_review_mcp.cli.sync.sync_repository", lambda *args, **kwargs: 1
+    )
+
+    # Incremental sync via UFS_PR_REVIEW_DB_PATH without --create-db
+    assert main(["--config", str(single_repo_cfg), "--token", "mock_token"]) == 0
+
+    # Passing --create-db on an existing DB warns and runs incremental sync safely
+    assert (
+        main(
+            [
+                "--config",
+                str(single_repo_cfg),
+                "--create-db",
+                "--token",
+                "mock_token",
+            ]
+        )
+        == 0
+    )
+
+
+def test_cli_rejects_directory_db_path(tmp_path: Path, single_repo_cfg: Path) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--config",
+                str(single_repo_cfg),
+                "--db",
+                str(tmp_path),
+                "--token",
+                "mock_token",
+            ]
+        )
+    assert exc_info.value.code == 1

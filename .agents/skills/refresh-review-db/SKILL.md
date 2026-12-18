@@ -1,17 +1,28 @@
 ---
 name: refresh-review-db
 description: >-
-  Sync and update the historical PR review database (data/ufs_chem_reviews.sqlite3)
-  across UFS-Chem repositories using ufs-chem-pr-review-sync. Use this skill whenever
-  the user asks to update, refresh, or sync the review database, or before running
-  reviews on recently updated repositories.
+  Sync and update an existing external historical PR review database
+  ($UFS_PR_REVIEW_DB_PATH) across UFS-Chem repositories using
+  ufs-chem-pr-review-sync. Use this skill whenever the user asks to update,
+  refresh, or sync an existing review database, or before running reviews on
+  recently updated repositories. Never creates a new database from scratch
+  (use create-review-db for that).
 ---
 
 # `refresh-review-db` Runbook
 
-Automate historical PR review synchronization and database updates for the `ufs-chem-pr-review-mcp` service.
+Automate incremental historical PR review synchronization and updates for an existing external SQLite database used by `ufs-chem-pr-review-mcp`.
 
 ## Workflow Execution Steps
+
+### 0. Step 0: Verify External Database Exists
+Resolve the target database path from `UFS_PR_REVIEW_DB_PATH` (or an explicit path provided by the user):
+```bash
+echo "${UFS_PR_REVIEW_DB_PATH:-UNSET}"
+```
+- If `UFS_PR_REVIEW_DB_PATH` is unset or does not point to an existing file (and the user did not supply an existing `--db` path), **stop immediately** and notify the user:
+  > "No existing review database found (`UFS_PR_REVIEW_DB_PATH` is unset or missing). `refresh-review-db` never creates a database by default. Either set `UFS_PR_REVIEW_DB_PATH` to an existing SQLite database (post a GitHub issue if you would like to obtain a copy) or explicitly invoke the `create-review-db` skill to build one from scratch."
+- **Never** pass `--create-db` from `refresh-review-db`.
 
 ### 1. Step 1: Preflight GitHub Authentication Check
 Verify GitHub credentials prior to launching the synchronizer:
@@ -31,27 +42,28 @@ gh auth status
   - If retention parameters were provided, pass `--retention-days <days>` or `--max-records <records>`.
 
 ### 3. Step 3: Execute Sync
-Execute the synchronization CLI command:
+Execute the synchronization CLI command (without `--create-db`):
 ```bash
-uv run ufs-chem-pr-review-sync [--repo <repo_name>] [--log-level INFO]
+uv run ufs-chem-pr-review-sync [--db "<db_path>"] [--repo <repo_name>] [--log-level INFO]
 ```
 The synchronizer performs:
 1. Retrieval of pull requests, commits, and review comments via GitHub REST API.
 2. Code patch and diff follow-up status resolution (`code_modified`, `discussion_only`, etc.).
 3. Full-text search (FTS5) indexing and metadata classification.
-4. Retention policy enforcement and database vacuuming.
+4. Retention policy enforcement (if requested), WAL checkpointing (`PRAGMA wal_checkpoint(TRUNCATE)`), and switching to `PRAGMA journal_mode = DELETE` for read-only mount portability.
 
 ### 4. Step 4: Verification & Database Health Check
-Verify that the database at `data/ufs_chem_reviews.sqlite3` was updated:
+Verify that the database at `${UFS_PR_REVIEW_DB_PATH}` (or `<db_path>`) was updated:
 ```bash
-python3 -c "
-import sqlite3
-con = sqlite3.connect('data/ufs_chem_reviews.sqlite3')
+uv run python -c "
+import os, pathlib, sqlite3
+db = pathlib.Path(os.environ['UFS_PR_REVIEW_DB_PATH']).expanduser().resolve()
+con = sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True)
 cur = con.cursor()
 prs = cur.execute('SELECT count(*) FROM pull_requests').fetchone()[0]
 comments = cur.execute('SELECT count(*) FROM review_comments').fetchone()[0]
 latest = cur.execute('SELECT max(created_at) FROM review_comments').fetchone()[0]
-print(f'Indexed PRs: {prs}, Indexed Comments: {comments}, Latest Review: {latest}')
+print(f'DB: {db} | Indexed PRs: {prs}, Indexed Comments: {comments}, Latest Review: {latest}')
 "
 ```
 

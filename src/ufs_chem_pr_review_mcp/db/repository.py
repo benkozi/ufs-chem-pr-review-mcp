@@ -83,17 +83,34 @@ def compute_match_score(
 class ReviewDatabase:
     """Database client for managing historical PR reviews in SQLite."""
 
-    def __init__(self, db_path: Path, read_only: bool = False) -> None:
-        self.db_path = db_path
+    def __init__(
+        self,
+        db_path: Path,
+        read_only: bool = False,
+        create_if_missing: bool = False,
+    ) -> None:
+        self.db_path = db_path.expanduser()
         self.read_only = read_only
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.create_if_missing = create_if_missing
+        if self.create_if_missing:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        elif not self.db_path.is_file():
+            raise FileNotFoundError(f"SQLite database not found: {self.db_path}")
 
     def get_connection(self) -> sqlite3.Connection:
         """Create and return a new SQLite database connection."""
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
         if self.read_only:
+            uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
+            conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON;")
+            return conn
+        if not self.create_if_missing:
+            uri = f"{self.db_path.resolve().as_uri()}?mode=rw"
+            conn = sqlite3.connect(uri, uri=True)
+        else:
+            conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
         return conn
 
     def init_schema(self) -> None:
@@ -101,6 +118,15 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             init_db(conn)
+        finally:
+            conn.close()
+
+    def checkpoint(self) -> None:
+        """Flush WAL sidecars and switch to DELETE mode for single-file read-only portability."""
+        conn = self.get_connection()
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.execute("PRAGMA journal_mode = DELETE;")
         finally:
             conn.close()
 

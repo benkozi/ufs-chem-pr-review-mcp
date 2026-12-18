@@ -31,6 +31,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
 )
 from ufs_chem_pr_review_mcp.models.mcp_tools import (
     BaseEvaluateInput,
+    DatabaseUnavailableResponse,
     DomainFinding,
     EvaluateDiffInput,
     EvaluatePrInput,
@@ -50,6 +51,7 @@ __all__ = [
     "BaseEvaluateInput",
     "CodePatch",
     "CommentValidity",
+    "DatabaseUnavailableResponse",
     "DiffFollowUpStatus",
     "DomainFinding",
     "EvaluateDiffInput",

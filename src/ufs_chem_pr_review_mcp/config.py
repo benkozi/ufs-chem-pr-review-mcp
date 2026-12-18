@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,14 +41,20 @@ class Settings(BaseSettings):
         env_prefix="UFS_CHEM_",
         extra="forbid",
         case_sensitive=False,
+        populate_by_name=True,
     )
 
     github_token: str | None = Field(
         default=None, description="GitHub Personal Access Token for API requests"
     )
-    db_path: Path = Field(
-        default=Path("data/ufs_chem_reviews.sqlite3"),
-        description="Path to the SQLite database file",
+    db_path: Path | None = Field(
+        default=None,
+        validation_alias="UFS_PR_REVIEW_DB_PATH",
+        description=(
+            "Optional path to an existing external SQLite review database "
+            "(env: UFS_PR_REVIEW_DB_PATH). When unset or missing, the MCP server "
+            "runs in DB-less mode without creating a database."
+        ),
     )
     config_file: Path = Field(
         default=Path("config/repositories.yaml"),
@@ -60,6 +66,19 @@ class Settings(BaseSettings):
     retention_days: int | None = Field(
         default=None, description="Optional retention days for database pruning"
     )
+
+    @field_validator("db_path", mode="before")
+    @classmethod
+    def _normalize_db_path(cls, value: str | Path | None) -> Path | None:
+        """Normalize empty strings to None and expand user home tildes."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            return Path(stripped).expanduser()
+        return value.expanduser()
 
 
 def load_repositories_config(config_path: Path) -> RepositoriesFile:

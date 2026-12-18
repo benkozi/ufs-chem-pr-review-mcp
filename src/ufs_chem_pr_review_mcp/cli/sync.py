@@ -30,7 +30,16 @@ def main(argv: list[str] | None = None) -> int:
         "--db",
         type=Path,
         default=None,
-        help="Path to SQLite database file (overrides settings).",
+        help="Path to SQLite database file (overrides UFS_PR_REVIEW_DB_PATH).",
+    )
+    parser.add_argument(
+        "--create-db",
+        action="store_true",
+        default=False,
+        help=(
+            "Explicitly allow creating a new SQLite database file from scratch if it "
+            "does not exist. Never enabled by default."
+        ),
     )
     parser.add_argument(
         "--repo",
@@ -86,9 +95,41 @@ def main(argv: list[str] | None = None) -> int:
         )
         sys.exit(1)
 
-    db_path = args.db or settings.db_path
-    db = ReviewDatabase(db_path)
-    db.init_schema()
+    raw_db_path = args.db or settings.db_path
+    if raw_db_path is None:
+        logger.error(
+            "No database path provided. Pass --db <path> or set UFS_PR_REVIEW_DB_PATH."
+        )
+        sys.exit(1)
+
+    db_path = raw_db_path.expanduser()
+    if db_path.is_dir():
+        logger.error(
+            "Database path points to a directory, not a SQLite file: %s. "
+            "Pass a file path via --db <path> or UFS_PR_REVIEW_DB_PATH.",
+            db_path,
+        )
+        sys.exit(1)
+    if not db_path.exists():
+        if not args.create_db:
+            logger.error(
+                "Database file does not exist: %s. Refusing to create a database by default. "
+                "Pass --create-db to explicitly create a new database from scratch "
+                "(or use the 'create-review-db' skill).",
+                db_path,
+            )
+            sys.exit(1)
+        db = ReviewDatabase(db_path, create_if_missing=True)
+        db.init_schema()
+        logger.info("Created new review database from scratch at %s.", db_path)
+    else:
+        if args.create_db:
+            logger.warning(
+                "Database already exists at %s; skipping creation and running incremental sync.",
+                db_path,
+            )
+        db = ReviewDatabase(db_path, create_if_missing=False)
+        db.init_schema()
 
     client = GitHubClient(token=token)
 
@@ -129,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
             finally:
                 conn.close()
+
+        # Flush WAL sidecar into main SQLite file for single-file portability
+        db.checkpoint()
 
     finally:
         client.close()

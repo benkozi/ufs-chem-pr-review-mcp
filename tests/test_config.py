@@ -43,20 +43,40 @@ def test_repo_config_frozen_and_forbid_extra() -> None:
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("UFS_CHEM_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
     settings = Settings()
     assert settings.log_level == "INFO"
     assert settings.github_token is None
-    assert settings.db_path == Path("data/ufs_chem_reviews.sqlite3")
+    assert settings.db_path is None
 
 
 def test_settings_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UFS_CHEM_GITHUB_TOKEN", "ghp_mock123")
     monkeypatch.setenv("UFS_CHEM_LOG_LEVEL", "DEBUG")
     monkeypatch.setenv("UFS_CHEM_RETENTION_DAYS", "90")
+    monkeypatch.setenv("UFS_PR_REVIEW_DB_PATH", "~/external/ufs_reviews.sqlite3")
     settings = Settings()
     assert settings.github_token == "ghp_mock123"
     assert settings.log_level == "DEBUG"
     assert settings.retention_days == 90
+    assert settings.db_path == Path("~/external/ufs_reviews.sqlite3").expanduser()
+
+
+def test_settings_db_path_normalization(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UFS_PR_REVIEW_DB_PATH", "   ")
+    assert Settings().db_path is None
+
+    monkeypatch.setenv("UFS_PR_REVIEW_DB_PATH", "")
+    assert Settings().db_path is None
+
+    direct = Settings(db_path=Path("~/custom.sqlite3"))
+    assert direct.db_path == Path("~/custom.sqlite3").expanduser()
+
+
+def test_settings_ignores_ambient_db_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
+    monkeypatch.setenv("DB_PATH", "/tmp/unrelated_app.sqlite3")
+    assert Settings().db_path is None
 
 
 def test_load_repositories_config_existing(tmp_path: Path) -> None:
