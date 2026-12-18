@@ -645,7 +645,7 @@ def main(argv: list[str] | None = None) -> int:
         "--token",
         type=str,
         default=None,
-        help="Write-capable GitHub PAT (overrides UFS_CHEM_GITHUB_TOKEN / GITHUB_TOKEN / gh CLI).",
+        help="Write-capable GitHub PAT (overrides UFS_PR_REVIEW_GITHUB_TOKEN / GITHUB_TOKEN / gh CLI).",
     )
     parser.add_argument(
         "--log-level",
@@ -687,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
     token = resolve_github_token(args.token or settings.github_token)
     if not token:
         logger.error(
-            "GitHub authentication required. Pass --token or set UFS_CHEM_GITHUB_TOKEN / GITHUB_TOKEN."
+            "GitHub authentication required. Pass --token or set UFS_PR_REVIEW_GITHUB_TOKEN / GITHUB_TOKEN."
         )
         sys.exit(1)
 

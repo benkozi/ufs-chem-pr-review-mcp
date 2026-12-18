@@ -891,7 +891,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
                     "error": "GitHub authentication required",
                     "message": (
                         "GitHub CLI ('gh') is not authenticated and no token was found. "
-                        "Authenticate via 'gh auth login' or set UFS_CHEM_GITHUB_TOKEN / GITHUB_TOKEN."
+                        "Authenticate via 'gh auth login' or set UFS_PR_REVIEW_GITHUB_TOKEN / GITHUB_TOKEN."
                     ),
                 }
             )

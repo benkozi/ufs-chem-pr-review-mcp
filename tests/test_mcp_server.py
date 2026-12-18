@@ -634,7 +634,7 @@ repositories:
 """,
         encoding="utf-8",
     )
-    monkeypatch.setenv("UFS_CHEM_CONFIG_FILE", str(cfg_file))
+    monkeypatch.setenv("UFS_PR_REVIEW_CONFIG_FILE", str(cfg_file))
 
     server = create_mcp_server()
 
@@ -677,7 +677,7 @@ async def test_db_less_repositories_missing_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
-    monkeypatch.setenv("UFS_CHEM_CONFIG_FILE", str(tmp_path / "missing.yaml"))
+    monkeypatch.setenv("UFS_PR_REVIEW_CONFIG_FILE", str(tmp_path / "missing.yaml"))
     server = create_mcp_server()
     repos_res = await server.read_resource("ufs-chem://repositories")
     assert json.loads(_res_text(repos_res)) == []

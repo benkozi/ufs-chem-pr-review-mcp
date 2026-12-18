@@ -36,14 +36,14 @@ def resolve_github_token(explicit_token: str | None = None) -> str | None:
 
     Resolution order:
     1. Explicitly provided token (if non-empty)
-    2. UFS_CHEM_GITHUB_TOKEN environment variable
+    2. UFS_PR_REVIEW_GITHUB_TOKEN environment variable
     3. GITHUB_TOKEN environment variable
     4. gh auth token via GitHub CLI
     """
     if explicit_token and explicit_token.strip():
         return explicit_token.strip()
 
-    for var in ("UFS_CHEM_GITHUB_TOKEN", "GITHUB_TOKEN"):
+    for var in ("UFS_PR_REVIEW_GITHUB_TOKEN", "GITHUB_TOKEN"):
         val = os.environ.get(var)
         if val and val.strip():
             return val.strip()
@@ -88,7 +88,7 @@ class GitHubClient:
             msg = response.text
             if "rate limit" in msg.lower():
                 raise GitHubApiError(
-                    "GitHub API rate limit exceeded. Set UFS_CHEM_GITHUB_TOKEN to increase limits."
+                    "GitHub API rate limit exceeded. Set UFS_PR_REVIEW_GITHUB_TOKEN to increase limits."
                 )
             raise GitHubApiError(f"GitHub API Forbidden (403): {msg}")
         if response.is_error:

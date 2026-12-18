@@ -31,11 +31,11 @@ This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.ag
 - **Runtime**: Python 3.13 and [uv](https://docs.astral.sh/uv/) (or [Docker](https://www.docker.com/))
 - **GitHub Access**:
   - **Recommended**: Local [GitHub CLI (`gh`)](https://cli.github.com/) authenticated via `gh auth login` (read-only token is fully sufficient).
-  - **Alternative**: A GitHub Personal Access Token (PAT) with `repo` or `public_repo` read scope, set via `UFS_CHEM_GITHUB_TOKEN` or `GITHUB_TOKEN`.
+  - **Alternative**: A GitHub Personal Access Token (PAT) with `repo` or `public_repo` read scope, set via `UFS_PR_REVIEW_GITHUB_TOKEN` or `GITHUB_TOKEN`.
 
 GitHub credentials are automatically resolved in this priority order:
 1. Explicit CLI argument: `--token <PAT>`
-2. Application environment variable: `UFS_CHEM_GITHUB_TOKEN`
+2. Application environment variable: `UFS_PR_REVIEW_GITHUB_TOKEN`
 3. Standard environment variable: `GITHUB_TOKEN`
 4. Local GitHub CLI session: `gh auth token`
 
@@ -94,7 +94,7 @@ Add the following entry to your MCP client's configuration file (e.g., `mcp_conf
         "ufs-chem-pr-review-mcp"
       ],
       "env": {
-        "UFS_CHEM_LOG_LEVEL": "INFO"
+        "UFS_PR_REVIEW_LOG_LEVEL": "INFO"
       }
     }
   }
@@ -105,7 +105,7 @@ To attach an optional external SQLite database, add `"UFS_PR_REVIEW_DB_PATH"` to
 ```json
       "env": {
         "UFS_PR_REVIEW_DB_PATH": "/absolute/path/to/ufs_chem_reviews.sqlite3",
-        "UFS_CHEM_LOG_LEVEL": "INFO"
+        "UFS_PR_REVIEW_LOG_LEVEL": "INFO"
       }
 ```
 
@@ -166,7 +166,7 @@ After saving your configuration and restarting your client:
 Use `ufs-chem-pr-review-sync` to create (explicit opt-in) or incrementally refresh an external review database from GitHub.
 
 > [!IMPORTANT]
-> - Synchronization strictly requires a GitHub token (via `--token`, `UFS_CHEM_GITHUB_TOKEN`, `GITHUB_TOKEN`, or local `gh auth login`). Unauthenticated sync is blocked to prevent consuming anonymous rate limits.
+> - Synchronization strictly requires a GitHub token (via `--token`, `UFS_PR_REVIEW_GITHUB_TOKEN`, `GITHUB_TOKEN`, or local `gh auth login`). Unauthenticated sync is blocked to prevent consuming anonymous rate limits.
 > - `ufs-chem-pr-review-sync` **never creates a new database file by default**. Pass `--create-db` explicitly to initialize a new database from scratch.
 
 ```bash

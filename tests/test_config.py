@@ -41,8 +41,8 @@ def test_repo_config_frozen_and_forbid_extra() -> None:
 
 
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
-    monkeypatch.delenv("UFS_CHEM_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_LOG_LEVEL", raising=False)
     monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
     settings = Settings()
     assert settings.log_level == "INFO"
@@ -51,9 +51,9 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_settings_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UFS_CHEM_GITHUB_TOKEN", "ghp_mock123")
-    monkeypatch.setenv("UFS_CHEM_LOG_LEVEL", "DEBUG")
-    monkeypatch.setenv("UFS_CHEM_RETENTION_DAYS", "90")
+    monkeypatch.setenv("UFS_PR_REVIEW_GITHUB_TOKEN", "ghp_mock123")
+    monkeypatch.setenv("UFS_PR_REVIEW_LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("UFS_PR_REVIEW_RETENTION_DAYS", "90")
     monkeypatch.setenv("UFS_PR_REVIEW_DB_PATH", "~/external/ufs_reviews.sqlite3")
     settings = Settings()
     assert settings.github_token == "ghp_mock123"

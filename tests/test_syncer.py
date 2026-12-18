@@ -349,17 +349,17 @@ def test_resolve_github_token_explicit() -> None:
 
 
 def test_resolve_github_token_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UFS_CHEM_GITHUB_TOKEN", "ufs_token")
+    monkeypatch.setenv("UFS_PR_REVIEW_GITHUB_TOKEN", "ufs_token")
     monkeypatch.setenv("GITHUB_TOKEN", "gh_token")
     assert resolve_github_token() == "ufs_token"
 
-    monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "gh_token")
     assert resolve_github_token() == "gh_token"
 
 
 def test_resolve_github_token_gh_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
     monkeypatch.setattr(
@@ -379,7 +379,7 @@ def test_resolve_github_token_gh_cli(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_resolve_github_token_gh_cli_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
     monkeypatch.setattr("shutil.which", lambda cmd: "/usr/local/bin/gh")
@@ -399,7 +399,7 @@ def test_resolve_github_token_gh_cli_failure(monkeypatch: pytest.MonkeyPatch) ->
 def test_resolve_github_token_gh_cli_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
     monkeypatch.setattr("shutil.which", lambda cmd: "/usr/local/bin/gh")
@@ -412,7 +412,7 @@ def test_resolve_github_token_gh_cli_exception(
 
 
 def test_resolve_github_token_no_gh_binary(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("UFS_CHEM_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UFS_PR_REVIEW_GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setattr("shutil.which", lambda cmd: None)
     assert resolve_github_token() is None
