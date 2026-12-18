@@ -8,7 +8,6 @@ from typing import Any, Literal
 
 from ufs_chem_pr_review_mcp.config import RetrievalWeightsConfig
 from ufs_chem_pr_review_mcp.db.schema import init_db
-from ufs_chem_pr_review_mcp.ingest.classifier import detect_language
 from ufs_chem_pr_review_mcp.logs import get_logger
 from ufs_chem_pr_review_mcp.models.common import (
     DiffFollowUpStatus,
@@ -797,6 +796,8 @@ class ReviewDatabase:
             conn.close()
 
         # Score candidates with per-file language detection and domain weighting
+        from ufs_chem_pr_review_mcp.ingest.classifier import detect_language
+
         scored: list[ReviewCommentRecord] = []
         primary_lang = languages[0] if languages else SupportedLanguage.UNKNOWN
         file_langs = [
