@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from ufs_chem_pr_review_mcp.config import RetrievalWeightsConfig
 from ufs_chem_pr_review_mcp.db.repository import (
     ReviewDatabase,
+    compute_domain_multiplier,
     compute_match_score,
     sanitize_fts_query,
 )
@@ -683,3 +685,304 @@ def test_case_insensitive_repository_upsert_and_metadata(tmp_db_path: Path) -> N
     assert fetched["domain"] == RepoDomain.COUPLING.value
     assert fetched["tier"] == RepoTier.ECOSYSTEM.value
     assert fetched["base_weight"] == "0.85"
+
+
+def test_sanitize_fts_query_or_boilerplate_and_cap() -> None:
+    q = sanitize_fts_query(
+        "CMakeLists README a aero catchem_emis_mod catchem_emis_mod photolysis_rate",
+        operator="OR",
+        filter_boilerplate=True,
+        max_tokens=2,
+    )
+    assert q == '"catchem_emis_mod" OR "photolysis_rate"'
+    assert (
+        sanitize_fts_query("CMakeLists README", operator="OR", filter_boilerplate=True)
+        == '""'
+    )
+
+
+def test_compute_domain_multiplier_and_cross_cutting_floor() -> None:
+    w = RetrievalWeightsConfig()
+    assert (
+        compute_domain_multiplier(
+            "ufs-community/CATChem",
+            "ufs-community/catchem",
+            RepoDomain.CHEM,
+            RepoDomain.CHEM,
+            w,
+        )
+        == 1.25
+    )
+    assert (
+        compute_domain_multiplier(
+            "ufs-community/CATChem",
+            "NOAA-EMC/AQM",
+            RepoDomain.CHEM,
+            RepoDomain.CHEM,
+            w,
+        )
+        == 1.0
+    )
+    assert (
+        compute_domain_multiplier(
+            "ufs-community/CATChem",
+            "NOAA-EMC/ufsatm",
+            RepoDomain.CHEM,
+            RepoDomain.ATMOSPHERE,
+            w,
+        )
+        == 0.75
+    )
+    assert (
+        compute_domain_multiplier(
+            "ufs-community/CATChem",
+            "ufs-community/ufs-ci-tools",
+            RepoDomain.CHEM,
+            RepoDomain.INFRA,
+            w,
+        )
+        == 0.75
+    )
+    assert (
+        compute_domain_multiplier(
+            "ufs-community/CATChem",
+            "NOAA-GFDL/MOM6",
+            RepoDomain.CHEM,
+            RepoDomain.OCEAN,
+            w,
+        )
+        == 0.35
+    )
+    assert (
+        compute_domain_multiplier(
+            "unknown/repo",
+            "NOAA-EMC/ufsatm",
+            None,
+            RepoDomain.ATMOSPHERE,
+            w,
+        )
+        == 0.75
+    )
+
+    # Cross-cutting ESMF_NUOPC from distant ocean repo gets 0.75x floor
+    esmf_score = compute_match_score(
+        comment_path="src/cap.F90",
+        diff_path="src/other.F90",
+        comment_lang=SupportedLanguage.FORTRAN,
+        diff_lang=SupportedLanguage.FORTRAN,
+        has_diff_followup=False,
+        criticality=4,
+        same_repo=False,
+        domain_multiplier=0.35,
+        category=ReviewCategory.ESMF_NUOPC,
+        repo_base_weight=0.8,
+        weights=w,
+    )
+    # CHEMISTRY_PHYSICS from distant ocean repo stays at 0.35x
+    phys_score = compute_match_score(
+        comment_path="src/cap.F90",
+        diff_path="src/other.F90",
+        comment_lang=SupportedLanguage.FORTRAN,
+        diff_lang=SupportedLanguage.FORTRAN,
+        has_diff_followup=False,
+        criticality=4,
+        same_repo=False,
+        domain_multiplier=0.35,
+        category=ReviewCategory.CHEMISTRY_PHYSICS,
+        repo_base_weight=0.8,
+        weights=w,
+    )
+    assert esmf_score > phys_score
+
+    # Cross-repo exact CMakeLists.txt collision (+15) < same-repo exact path (+50)
+    same_cmake = compute_match_score(
+        comment_path="CMakeLists.txt",
+        diff_path="CMakeLists.txt",
+        comment_lang=SupportedLanguage.CMAKE,
+        diff_lang=SupportedLanguage.CMAKE,
+        has_diff_followup=False,
+        criticality=3,
+        same_repo=True,
+        domain_multiplier=1.25,
+        repo_base_weight=0.5,  # ignored when same_repo=True
+        weights=w,
+    )
+    cross_cmake = compute_match_score(
+        comment_path="CMakeLists.txt",
+        diff_path="CMakeLists.txt",
+        comment_lang=SupportedLanguage.CMAKE,
+        diff_lang=SupportedLanguage.CMAKE,
+        has_diff_followup=False,
+        criticality=3,
+        same_repo=False,
+        domain_multiplier=0.75,
+        repo_base_weight=1.0,
+        weights=w,
+    )
+    assert same_cmake > cross_cmake * 2.0
+
+
+def test_stratified_retrieval_non_starvation_and_diversity_cap(
+    tmp_db_path: Path,
+) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    now = datetime.now(timezone.utc)
+
+    db.upsert_repository(
+        "ufs-community/CATChem",
+        "https://github.com/ufs-community/CATChem",
+        domain=RepoDomain.CHEM,
+        tier=RepoTier.CORE,
+    )
+    db.upsert_repository(
+        "NOAA-EMC/AQM",
+        "https://github.com/NOAA-EMC/AQM",
+        domain=RepoDomain.CHEM,
+        tier=RepoTier.ADJACENT,
+    )
+    db.upsert_repository(
+        "ufs-community/ufs-weather-model",
+        "https://github.com/ufs-community/ufs-weather-model",
+        domain=RepoDomain.COUPLING,
+        tier=RepoTier.ECOSYSTEM,
+    )
+
+    for repo in (
+        "ufs-community/CATChem",
+        "NOAA-EMC/AQM",
+        "ufs-community/ufs-weather-model",
+    ):
+        db.upsert_pull_request(repo, 1, "PR", "u", "open", "b", "h", now, now)
+
+    # Seed 10 high-criticality comments in ufs-weather-model matching "aerosol"
+    for i in range(10):
+        db.insert_review_comment(
+            repo_name="ufs-community/ufs-weather-model",
+            pr_number=1,
+            comment_node_id=f"WM_{i}",
+            author_login="rev",
+            author_association="MEMBER",
+            body=f"Check aerosol tracer handling #{i}",
+            path="CMakeLists.txt",
+            line=i + 1,
+            original_line=i + 1,
+            start_line=None,
+            side="RIGHT",
+            diff_hunk=None,
+            language=SupportedLanguage.CMAKE,
+            category=ReviewCategory.BUILD_PACKAGING,
+            criticality=5,
+            has_diff_followup=False,
+            diff_followup_status=DiffFollowUpStatus.NO_RESPONSE,
+            created_at=now,
+            updated_at=now,
+        )
+
+    # Seed 1 comment in CATChem and 1 in AQM
+    db.insert_review_comment(
+        repo_name="ufs-community/CATChem",
+        pr_number=1,
+        comment_node_id="CAT_1",
+        author_login="rev",
+        author_association="MEMBER",
+        body="Normalize aerosol molecular weight in chem/aerosol.F90",
+        path="chem/aerosol.F90",
+        line=20,
+        original_line=20,
+        start_line=None,
+        side="RIGHT",
+        diff_hunk=None,
+        language=SupportedLanguage.FORTRAN,
+        category=ReviewCategory.CHEMISTRY_PHYSICS,
+        criticality=4,
+        has_diff_followup=True,
+        diff_followup_status=DiffFollowUpStatus.CODE_MODIFIED,
+        created_at=now,
+        updated_at=now,
+    )
+    db.insert_review_comment(
+        repo_name="NOAA-EMC/AQM",
+        pr_number=1,
+        comment_node_id="AQM_1",
+        author_login="rev",
+        author_association="MEMBER",
+        body="Aerosol tracer unit check",
+        path="src/aerosol.F90",
+        line=15,
+        original_line=15,
+        start_line=None,
+        side="RIGHT",
+        diff_hunk=None,
+        language=SupportedLanguage.FORTRAN,
+        category=ReviewCategory.CHEMISTRY_PHYSICS,
+        criticality=4,
+        has_diff_followup=False,
+        diff_followup_status=DiffFollowUpStatus.NO_RESPONSE,
+        created_at=now,
+        updated_at=now,
+    )
+
+    results = db.query_relevant_comments(
+        target_repo="ufs-community/CATChem",
+        touched_files=["chem/aerosol.F90", "CMakeLists.txt"],
+        languages=[SupportedLanguage.FORTRAN],
+        limit=6,
+    )
+    assert len(results) == 6
+    # CATChem must rank #1 despite 10 WM comments
+    assert results[0].comment_node_id == "CAT_1"
+    # AQM (same domain) must also surface in top results
+    assert any(r.comment_node_id == "AQM_1" for r in results)
+
+    # Test diversity cap early return (limit=4 with enough distinct non-target repos)
+    results_small = db.query_relevant_comments(
+        target_repo="ufs-community/CATChem",
+        touched_files=["chem/aerosol.F90"],
+        languages=[SupportedLanguage.FORTRAN],
+        limit=4,
+    )
+    assert len(results_small) == 4
+    wm_count = sum(
+        1 for r in results_small if r.repo_name == "ufs-community/ufs-weather-model"
+    )
+    assert wm_count <= 2
+
+    # Unknown target repo + empty touched_files with identifiers still returns scored results
+    unknown_results = db.query_relevant_comments(
+        target_repo="unknown/new-repo",
+        touched_files=[],
+        languages=[SupportedLanguage.FORTRAN],
+        identifiers=["aerosol"],
+        limit=3,
+    )
+    assert len(unknown_results) == 3
+    assert all((r.match_score or 0.0) > 0.0 for r in unknown_results)
+
+
+def test_query_relevant_comments_on_readonly_v1_db(tmp_path: Path) -> None:
+    db_path = tmp_path / "v1_ro_query.sqlite3"
+    _create_v1_database(db_path)
+    # Add comments_fts table to the v1 DB so FTS queries execute against v1 schema
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE VIRTUAL TABLE comments_fts USING fts5(
+            body, path, diff_hunk, content='review_comments', content_rowid='id'
+        );
+        INSERT INTO comments_fts(comments_fts) VALUES('rebuild');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    ro_db = ReviewDatabase(db_path, read_only=True)
+    res = ro_db.query_relevant_comments(
+        target_repo="NOAA-EMC/HELM",
+        touched_files=["src/a.F90"],
+        languages=[SupportedLanguage.FORTRAN],
+        identifiers=["units"],
+        limit=5,
+    )
+    assert len(res) == 1
+    assert res[0].comment_node_id == "C_DUP_PR1"

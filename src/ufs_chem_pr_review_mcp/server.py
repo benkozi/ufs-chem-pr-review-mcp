@@ -12,7 +12,11 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from ufs_chem_pr_review_mcp.config import Settings, load_repositories_config
+from ufs_chem_pr_review_mcp.config import (
+    RetrievalWeightsConfig,
+    Settings,
+    load_repositories_config,
+)
 from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
 from ufs_chem_pr_review_mcp.ingest.classifier import detect_language
 from ufs_chem_pr_review_mcp.ingest.client import (
@@ -150,6 +154,35 @@ def _open_optional_database(active_db_path: Path | None) -> ReviewDatabase | Non
         return None
 
 
+class _RetrievalWeightsLoader:
+    """mtime-cached loader for live-reloading retrieval weights from repositories.yaml."""
+
+    def __init__(self, config_path: Path) -> None:
+        self._config_path = config_path
+        self._last_mtime_ns: int | None = None
+        self._cached = RetrievalWeightsConfig()
+
+    def get_weights(self) -> RetrievalWeightsConfig:
+        """Return current retrieval weights, reloading automatically when config mtime changes."""
+        try:
+            mtime_ns = self._config_path.stat().st_mtime_ns
+        except OSError:
+            return self._cached
+
+        if mtime_ns != self._last_mtime_ns:
+            try:
+                loaded = load_repositories_config(self._config_path)
+                self._cached = loaded.retrieval
+                self._last_mtime_ns = mtime_ns
+            except Exception as exc:
+                logger.warning(
+                    "Failed to reload retrieval weights from %s (%s); keeping previous weights.",
+                    self._config_path,
+                    exc,
+                )
+        return self._cached
+
+
 def _build_context_response(
     diff_text: str,
     target_repo: str,
@@ -159,6 +192,7 @@ def _build_context_response(
     max_context_comments: int,
     db: ReviewDatabase | None,
     existing_pr_comments: list[ExistingPrComment] | None = None,
+    retrieval_weights: RetrievalWeightsConfig | None = None,
 ) -> ReviewContextResponse:
     """Analyze diff, run rules, and retrieve historical context."""
     file_diffs = _split_diff_by_file(diff_text)
@@ -201,6 +235,7 @@ def _build_context_response(
             touched_files=touched_files,
             languages=list(detected_languages),
             limit=max_context_comments,
+            weights=retrieval_weights,
         )
         database_enabled = True
         prompt = (
@@ -452,6 +487,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
     configure_logging(level=settings.log_level, stream=sys.stderr)
 
     db = _open_optional_database(active_db_path)
+    weights_loader = _RetrievalWeightsLoader(settings.config_file)
 
     mcp = FastMCP("ufs-chem-pr-review-mcp")
 
@@ -476,6 +512,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             include_ponytail=include_ponytail_audit,
             max_context_comments=max_context_comments,
             db=db,
+            retrieval_weights=weights_loader.get_weights(),
         )
         return _format_context_response(ctx, output_format)
 
@@ -544,6 +581,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             max_context_comments=max_context_comments,
             db=db,
             existing_pr_comments=existing_comments,
+            retrieval_weights=weights_loader.get_weights(),
         )
         return _format_context_response(ctx, output_format)
 

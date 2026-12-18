@@ -757,3 +757,52 @@ async def test_readonly_empty_sqlite_falls_back_to_db_less(
     data = json.loads(_tool_text(res))
     assert data["database_enabled"] is False
     assert data["tool"] == "search_review_history"
+
+
+def test_retrieval_weights_loader_live_reload_and_fallback(tmp_path: Path) -> None:
+    import os
+
+    from ufs_chem_pr_review_mcp.server import _RetrievalWeightsLoader
+
+    cfg = tmp_path / "repositories.yaml"
+    loader = _RetrievalWeightsLoader(cfg)
+
+    # Missing file returns default weights
+    assert loader.get_weights().same_repo_multiplier == 1.25
+
+    # Create file with custom weight
+    cfg.write_text(
+        """
+retrieval:
+  same_repo_multiplier: 1.75
+repositories:
+  - name: ufs-community/CATChem
+    url: https://github.com/ufs-community/CATChem
+""",
+        encoding="utf-8",
+    )
+    assert loader.get_weights().same_repo_multiplier == 1.75
+
+    # Second read with unchanged mtime returns cached value
+    assert loader.get_weights().same_repo_multiplier == 1.75
+
+    # Edit file with bumped mtime -> live reload without restart
+    cfg.write_text(
+        """
+retrieval:
+  same_repo_multiplier: 2.25
+repositories:
+  - name: ufs-community/CATChem
+    url: https://github.com/ufs-community/CATChem
+""",
+        encoding="utf-8",
+    )
+    st = cfg.stat()
+    os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert loader.get_weights().same_repo_multiplier == 2.25
+
+    # Transient invalid YAML edit keeps last valid weights safely
+    cfg.write_text("retrieval:\n  same_repo_multiplier: -99\n", encoding="utf-8")
+    st2 = cfg.stat()
+    os.utime(cfg, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000))
+    assert loader.get_weights().same_repo_multiplier == 2.25
