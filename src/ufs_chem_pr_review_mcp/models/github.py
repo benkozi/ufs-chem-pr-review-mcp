@@ -2,6 +2,7 @@
 
 import re
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -187,3 +188,20 @@ class GitHubReviewPayload(BaseModel):
         ]
         normalized = self.model_copy(update={"comments": rendered_comments})
         return normalized.model_dump_json(indent=2, exclude_none=True)
+
+
+class GitHubReviewEventSubmission(BaseModel):
+    """Explicit submission payload for POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/events.
+
+    Used strictly by the opt-in ``ufs-chem-pr-review-post --submit`` command to finalize
+    an already-curated PENDING review with its formatted top-level body.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event: Literal["REQUEST_CHANGES", "COMMENT", "APPROVE"] = Field(
+        description="GitHub review submission event: REQUEST_CHANGES, COMMENT, or APPROVE"
+    )
+    body: str = Field(
+        description="Formatted top-level review summary markdown (from review_payload_body.md)"
+    )

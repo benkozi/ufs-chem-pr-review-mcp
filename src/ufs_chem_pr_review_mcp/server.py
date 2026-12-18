@@ -21,6 +21,9 @@ from ufs_chem_pr_review_mcp.ingest.client import (
     resolve_github_token,
 )
 from ufs_chem_pr_review_mcp.ingest.diff_tracker import normalize_fortran_continuations
+from ufs_chem_pr_review_mcp.ingest.stack_resolver import (
+    resolve_pr_stack as _resolve_pr_stack_impl,
+)
 from ufs_chem_pr_review_mcp.logs import configure_logging, get_logger
 from ufs_chem_pr_review_mcp.models.common import (
     OutputFormat,
@@ -857,6 +860,62 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             recorded_comments=summaries,
         )
         return response.model_dump_json(indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def resolve_pr_stack(
+        pr_url: str,
+        max_depth: int = 5,
+        output_dir: str | None = None,
+    ) -> str:
+        """Recursively discover updated git submodule PRs for a GitHub PR stack.
+
+        Traverses updated gitlink entries up to ``max_depth`` (cycle-safe), resolves
+        fork-pointed ``.gitmodules`` entries to canonical upstream repositories, matches
+        associated PRs via PR-body links, commit-to-PRs API, and fork-branch fallback,
+        and returns a structured ``StackManifest`` JSON payload. When ``output_dir`` is
+        provided, also writes ``<output_dir>/stack_manifest.json`` for use with
+        ``ufs-chem-pr-review-post``.
+        """
+        if max_depth < 1 or max_depth > 10:
+            return json.dumps(
+                {
+                    "error": "Invalid max_depth",
+                    "message": "max_depth must be between 1 and 10.",
+                }
+            )
+
+        token = resolve_github_token(settings.github_token)
+        if not token:
+            return json.dumps(
+                {
+                    "error": "GitHub authentication required",
+                    "message": (
+                        "GitHub CLI ('gh') is not authenticated and no token was found. "
+                        "Authenticate via 'gh auth login' or set UFS_CHEM_GITHUB_TOKEN / GITHUB_TOKEN."
+                    ),
+                }
+            )
+
+        out_path = Path(output_dir).expanduser() if output_dir else None
+        client = GitHubClient(token=token)
+        try:
+            manifest = _resolve_pr_stack_impl(
+                client=client,
+                pr_url=pr_url,
+                max_depth=max_depth,
+                output_dir=out_path,
+            )
+            return manifest.model_dump_json(indent=2)
+        except (ValueError, GitHubApiError) as exc:
+            return json.dumps(
+                {
+                    "error": "Failed to resolve PR stack",
+                    "pr_url": pr_url,
+                    "message": str(exc),
+                }
+            )
+        finally:
+            client.close()
 
     # Resources
     @mcp.resource("ufs-chem://repositories")

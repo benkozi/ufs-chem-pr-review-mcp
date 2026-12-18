@@ -275,6 +275,35 @@ GH_TOKEN="github_pat_..." gh api \
 > - GitHub allows at most **one** `PENDING` review per user per PR at a time. If you already have an open pending review on the PR, either submit/discard it in the GitHub **Files changed** tab first, or delete the pending draft via `gh api`.
 > - If `diff_text` is passed to `record_review_comments` (or `build_pending_review_payload`), any file-level or out-of-diff finding is anchored to the first available right-side diff line of its modified file (or the first modified file in the PR diff for unmodified/PR-wide findings), aggregated into at most one inline comment per anchor line with visible titles and collapsed `<details>` bodies (and any ` ```suggestion ` fences demoted to plain code blocks) so GitHub never rejects the `POST` with `HTTP 422 (PullRequestReviewComment.line must be part of the diff)`. Only when no right-side diff hunks exist do those findings fall back to `File-Level & Out-of-Diff Findings` in `review_payload_body.md`.
 
+### Recursive Submodule Stack Reviews (`--recursive`) & `ufs-chem-pr-review-post`
+
+For multi-repository UFS pull requests (such as `ufs-community/ufs-weather-model` PRs that update `UFSATM`, `ccpp-framework`, `ccpp-physics`, and `C3`), the MCP server exposes `resolve_pr_stack` and a batch posting CLI `ufs-chem-pr-review-post`:
+
+1. **Discover the stack (`resolve_pr_stack` MCP tool)**:
+   - Traverses updated gitlink submodule pointers recursively (`max_depth=5`, cycle-safe), normalizes fork-pointed `.gitmodules` entries to canonical upstream repositories, matches subcomponent PRs via PR body links / `/commits/{sha}/pulls` / fork-branch head lookups, flags gitlink-vs-PR SHA drift, and writes an editable `stack_manifest.json`.
+   - Use `review-pr --recursive` to run the two-pass stack-aware review into flat depth-prefixed subfolders (`00_<root>_pr<n>/`, `01_<child>_pr<n>/`, …).
+2. **Pre-flight, Stage, and Submit (`ufs-chem-pr-review-post`)**:
+   ```bash
+   # 1. Read-only pre-flight check (multi-org token access, SHA freshness, existing pending drafts)
+   GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+     --manifest reviews/ufs-weather-model-3472/stack_manifest.json --dry-run
+
+   # 2. Batch-stage PENDING reviews (inline comments only) and print /files links for Web UI curation
+   GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+     --manifest reviews/ufs-weather-model-3472/stack_manifest.json --stage
+
+   # 3. After curating inline comments in the GitHub Web UI, submit the exact curated PENDING
+   #    reviews WITH review_payload_body.md attached (solves GitHub Web UI's empty pending body box)
+   GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+     --manifest reviews/ufs-weather-model-3472/stack_manifest.json --submit
+
+   # Optional: interactive clipboard walk if you prefer clicking "Finish your review" in the Web UI
+   uv run ufs-chem-pr-review-post \
+     --manifest reviews/ufs-weather-model-3472/stack_manifest.json --walk-ui --open
+   ```
+   - `--submit` defaults to `REQUEST_CHANGES` with an interactive per-PR prompt (`[R]equest changes / [C]omment / [A]pprove / [S]kip / [Q]uit`), supports `--event auto` (uses each node's `recommended_verdict`) and repeatable `--pr-event owner/repo#pr=EVENT` overrides, and guards against GitHub's HTTP 422 on self-authored PRs (defaults to `COMMENT`).
+   - `ufs-chem-pr-review-post` also works on single PRs via `--pr-url <url> --payload <review_payload.json>`.
+
 ---
 
 ## Antigravity Workspace Skills

@@ -19,8 +19,12 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
 
 ## Review Inputs
 1. **GitHub PR URL** (Required): e.g., `https://github.com/ufs-community/CATChem/pull/123`
-2. **Target Output File Path** (Required): e.g., `reviews/catch-123.md` or `pr-123-review.md`
+2. **Target Output File Path or Directory** (Required): e.g., `reviews/catch-123.md` (single-PR) or `reviews/ufs-weather-model-3472/` (`--recursive` stack directory)
 3. **Local Scratch Space** (Optional): e.g., `scratch/reviews/<repo>-pr-<pr_number>/` or conversation scratch directory for checking out the PR code and dependent applications locally for deeper inspection.
+4. **Recursive Stack Options** (Optional):
+   - `--recursive`: Recursively traverse updated git submodule pointers and associated subcomponent PRs, reviewing each PR within the context of the entire stack.
+   - `--max-depth <N>`: Maximum submodule recursion depth (default `5`, max `10`).
+   - `--manifest <path/to/stack_manifest.json>`: Resume or override discovery from an edited `stack_manifest.json` checkpoint (set `"postable": false`, edit `pr_url`/`pr_number`, or remove/add nodes without needing a separate override file).
 
 ---
 
@@ -519,3 +523,27 @@ Every `[P*]` finding MUST be scoped to a single cohesive issue/file (never bundl
 +  rate = 1.0_rk * temp
 ```
 ```
+
+---
+
+## Recursive Submodule Stack Mode (`--recursive`)
+
+When the user requests `--recursive` (or provides `--manifest <stack_manifest.json>`), treat the target output path as a directory (e.g., `reviews/ufs-weather-model-3472/`) and execute the two-pass stack pipeline:
+
+1. **Stack Discovery (`resolve_pr_stack`)**:
+   - Unless `--manifest` was supplied, call the `resolve_pr_stack` MCP tool with `pr_url`, `max_depth` (default `5`), and `output_dir=<target_dir>` to write `stack_manifest.json`.
+   - Report the discovered stack tree, any SHA-drift warnings (`sha_matches_pr_head == false`), and `required_orgs` (e.g., `NOAA-EMC`, `ufs-community`, `NCAR`).
+   - Treat `stack_manifest.json` as an editable override checkpoint: users can flip `"postable": false`, fix a `pr_url`, or remove/add nodes before continuing.
+2. **Pass 1 — Bottom-Up Stack Digest (`L_max → L0`)**:
+   - Inspect each node (parallelizable across sibling subagents for large stacks) and write a concise `stack_context.md` digest (~200–400 tokens per node) capturing PR/commit intent, modified interfaces (Fortran signatures, CCPP `.meta` files, namelist/YAML keys, `.gitmodules` pointers), and CI status.
+3. **Pass 2 — Context-Aware Per-PR Reviews & Flat Depth-Prefixed Subfolders**:
+   - Review every node with `stack_context.md` in context, writing into `<target_dir>/<node_id>/` (e.g., `00_ufs-weather-model_pr3472/`, `01_ufsatm_pr1181/`, `02_ccpp-physics_pr429/`):
+     - Route code findings to the **exact repository/PR that owns the code**.
+     - Keep cross-component integration issues (SHA drift, fork `.gitmodules`, mismatched caps/namelists, or blocking issues inside already-`MERGED` / `COMMIT_RANGE_ONLY` children) on the parent PR adopting the hash.
+     - Run `record_review_comments` for each `postable == true` node so each subfolder contains `review.md`, `review_payload.json`, and `review_payload_body.md`.
+4. **Root Stack Rollup**:
+   - Write `<target_dir>/stack_summary.md` and include a collapsible **`Recursive Submodule Stack Review`** summary table in the root PR's `review_payload_body.md`.
+5. **Batch Staging & Submission (`ufs-chem-pr-review-post`)**:
+   - Pre-flight (default read-only): `GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post --manifest <target_dir>/stack_manifest.json --dry-run`
+   - Stage all `PENDING` reviews (inline comments only): `... --stage` (supports `--on-existing-pending {skip,fail,replace}`).
+   - After curating inline comments in the GitHub Web UI, finalize all reviews **with `review_payload_body.md` attached** via `... --submit` (defaults to `REQUEST_CHANGES` with interactive per-PR `[R]/[C]/[A]/[S]/[Q]` prompts, `--event auto`, and `--pr-event owner/repo#pr=EVENT` overrides), or use `... --walk-ui` to auto-copy each `review_payload_body.md` to the clipboard for Web UI paste.
