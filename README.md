@@ -9,37 +9,18 @@ Local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server pr
 
 ---
 
-## Key Features
+## Supported Skills
 
-- **Zero Runtime LLM in Server**: The server operates deterministically using SQLite FTS5 lexical/keyword search, AST/regex heuristic matching, and domain rule engines. Structured context is supplied directly to the user's client LLM for synthesis.
-- **Machine-Applicable Patches**: Provides patches formatted for immediate application via `git apply` or 1-click GitHub review ````suggestion ```` blocks.
-- **Atmospheric Chemistry & OMD-Skills Domain Rules**:
-  - Double-precision constants (`1.0_rk`) enforcement in Fortran computations.
-  - Prevention of exact floating-point equality comparisons (`==`, `/=`, `.eq.`, `.ne.`) in Fortran numerical routines.
-  - Verification of molar mass ratio conversions ($M_{spec}/M_{air}$) for ppm/ppb to kg/kg mixing ratios.
-  - Mandatory `stat=rc, errmsg=msg` checks on dynamic allocations (`allocate`).
-  - Return code validations on ESMF / NUOPC interface calls (`ESMF_SUCCESS`).
-  - Unsafe C buffer and shell execution prevention (`strcpy`, `sprintf`, `system`, `popen`).
-  - GitHub Actions 3-pillar security checks (unquoted untrusted context injection and third-party action SHA pinning).
-  - NCO EE2 mandatory `FATAL ERROR:` prefix enforcement on shell error exits.
-- **Ponytail Over-Engineering Engine**:
-  - Flags dead stubs, commented code, and unnecessary custom logic.
-  - Respects NUOPC interface dummy variables and OpenMP SIMD loop directives.
-- **STDIO Transport Integrity**:
-  - Logging strictly directed to `sys.stderr` to prevent JSON-RPC transport frame corruption. Zero `print()` statements (enforced by Ruff `T201`).
-- **100% Unit Test Coverage**: Strictly verified with `--cov-fail-under=100`.
+This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.agents/skills/) compatible with skill-aware AI coding agents (Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, Antigravity, etc.). See [**`docs/skills.md`**](docs/skills.md) for full details and example prompts.
 
----
-
-## Tracked Repositories
-
-Configured in [`config/repositories.yaml`](file:///Users/bkoziol/sandbox/git-benkozi/ufs-chem-pr-review-mcp/config/repositories.yaml):
-- `ufs-community/CATChem`: Chemistry & Aerosol Translation Component for UFS
-- `ufs-community/CECE`: Chemistry Emissions and Chemistry Evaluator
-- `ufs-community/ufs-chem-container`: Containerized build and run environments for UFS-Chem
-- `benkozi/ufs-chem-assay`: Benchmarking and validation harnesses
-- `noaa-emc/HELM`: Atmospheric composition and air quality modeling tools
-- `ufs-community/ufs-ci-tools`: Reusable GitHub Actions workflows, utility scripts, and automation templates for the UFS community
+| Skill | Purpose |
+| :--- | :--- |
+| **`review-pr`** | Autonomous multi-lens GitHub PR review (single PR or `--recursive` submodule stack), generating `review_payload.json` + `review_payload_body.md`. |
+| **`respond-to-reviewer`** | Draft succinct, commit-linked replies to a specific reviewer's PR comments. |
+| **`verify-pr-responses`** | Audit resolved/unresolved PR review threads against the latest `head` commit (`RESOLVE`, `FOLLOW-UP`, `REOPEN`, `VERIFIED-RESOLVED`). |
+| **`create-review-db`** | Explicitly bootstrap a new external SQLite historical review database from scratch (`--create-db`). |
+| **`refresh-review-db`** | Incrementally sync an existing external review database (`$UFS_PR_REVIEW_DB_PATH`). |
+| **`refresh-reviewer-skills`** | Sync review skills, rules, and MCP guidelines against upstream NOAA OMD, EE2, and Copilot standards. |
 
 ---
 
@@ -305,46 +286,6 @@ For multi-repository UFS pull requests (such as `ufs-community/ufs-weather-model
    ```
    - `--submit` defaults to `REQUEST_CHANGES` with an interactive per-PR prompt (`[R]equest changes / [C]omment / [A]pprove / [S]kip / [Q]uit`), supports `--event auto` (uses each node's `recommended_verdict`) and repeatable `--pr-event owner/repo#pr=EVENT` overrides, and guards against GitHub's HTTP 422 on self-authored PRs (defaults to `COMMENT`).
    - `ufs-chem-pr-review-post` also works on single PRs via `--pr-url <url> --payload <review_payload.json>`.
-
----
-
-## Agent Workspace Skills
-
-The repository includes ready-to-use, agent-agnostic skills in `.agents/skills/` following the standard `SKILL.md` layout (compatible with skill-aware AI coding agents such as Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, and Antigravity):
-
-- **`create-review-db`** (`.agents/skills/create-review-db/SKILL.md`):
-  Explicitly bootstraps and populates a brand-new external SQLite review database from scratch via `ufs-chem-pr-review-sync --create-db`, verifies schema/FTS5 health, and outputs `UFS_PR_REVIEW_DB_PATH` wiring instructions. Never auto-triggered.
-  *Usage*: Prompt *"Create a new review database from scratch at ~/ufs-chem-data/ufs_chem_reviews.sqlite3"*.
-
-- **`refresh-review-db`** (`.agents/skills/refresh-review-db/SKILL.md`):
-  Incrementally syncs and updates an existing external historical PR review database (`$UFS_PR_REVIEW_DB_PATH`) across configured UFS-Chem repositories. Automatically detects `gh` CLI auth, triggers incremental updates, and verifies DB health (refuses to create a new DB by default).
-  *Usage*: Prompt *"Refresh the review database"* or *"Sync reviews for ufs-community/CATChem"*.
-
-- **`review-pr`** (`.agents/skills/review-pr/SKILL.md`):
-  Runs an autonomous, multi-lens code review of a GitHub PR given its URL, writing the final prioritized review to a specified file.
-  - Runs cleanly in **DB-less mode** by default; when `UFS_PR_REVIEW_DB_PATH` is configured, automatically verifies DB freshness (>24h staleness guard with target-repo-only incremental sync).
-  - Always pulls down live inline comments, issue discussions, and unsubmitted pending review drafts.
-  - Critically evaluates prior comment validity (`[VALID]`, `[INVALID / FALSE POSITIVE]`, `[OUTDATED]`, `[PARTIALLY VALID]`), incorporating EE2 Portability Routing (`[portable]` vs `[WCOSS]`).
-  - Synthesizes Ponytail over-engineering metrics, NOAA OMD / `NOAA-EMC/omd-skills` standards, and atmospheric physics rules.
-  - Generates clickable repo line links, 1-click GitHub ````suggestion ```` blocks, and unified diff patches.
-  - Supports optional local checkout in scratch space (including dependent applications) via `gh pr checkout` for in-depth whole-codebase and cross-coupling analysis.
-  - Generates `review_payload.json` + `review_payload_body.md` via `record_review_comments` and persists findings into `$UFS_PR_REVIEW_DB_PATH` whenever a writable external database is configured.
-  *Usage*: Prompt *"Review https://github.com/ufs-community/CATChem/pull/123 into reviews/pr-123.md"*.
-
-- **`verify-pr-responses`** (`.agents/skills/verify-pr-responses/SKILL.md`):
-  Audits all resolved and unresolved GitHub PR review threads (with an optional reviewer filter) against the PR's current `head` commit and checks incremental follow-up commits for regressions.
-  - Classifies every thread into `RESOLVE`, `FOLLOW-UP`, `REOPEN` (for prematurely resolved threads), `WAITING-ON-RESPONSE`, or `VERIFIED-RESOLVED`.
-  - Drafts concise, commit-linked follow-up replies and writes `verify-pr-responses-payload.json` in read-only draft mode by default; posting replies, resolving (`resolveReviewThread`), and reopening (`unresolveReviewThread`) execute strictly on explicit request.
-  *Usage*: Prompt *"Verify review responses on https://github.com/ufs-community/CATChem/pull/123"*.
-
-- **`refresh-reviewer-skills`** (`.agents/skills/refresh-reviewer-skills/SKILL.md`):
-  Audits, fetches, and synchronizes the code review skills, editor auto-activation rules, and MCP guideline resources against upstream authoritative sources:
-  - `NOAA-EMC/omd-skills` (via SSH-first shallow clone or `install.sh --agents gemini`)
-  - `github/awesome-copilot` (generic code review and PR review extension guidelines)
-  - NCO EE2 guidelines and RDHPCS scheduler conventions
-  - Optional historical Copilot and peer review conventions in `$UFS_PR_REVIEW_DB_PATH`
-  *Usage*: Prompt *"Refresh reviewer skills"* or *"Sync review guidelines against omd-skills"*.
-
 
 ---
 
