@@ -23,7 +23,7 @@ def _tool_text(res: Any) -> str:
 @pytest.fixture
 def mcp_app(tmp_path: Path) -> FastMCP:
     db_path = tmp_path / "test_reviews.sqlite3"
-    db = ReviewDatabase(db_path)
+    db = ReviewDatabase(db_path, create_if_missing=True)
     db.init_schema()
     return create_mcp_server(db_path=db_path)
 
@@ -550,3 +550,37 @@ This PR adds native Kokkos GOCART2G DMS emissions.
         "<details>\n<summary><b>Overview</b></summary>"
     )
     assert "### Haiku" not in body_md
+
+
+@pytest.mark.asyncio
+async def test_record_review_comments_db_less_still_writes_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UFS_PR_REVIEW_DB_PATH", raising=False)
+    app = create_mcp_server()
+    payload_path = tmp_path / "review_payload.json"
+    res = await app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CATChem",
+            "pr_number": 77,
+            "comments": [
+                {
+                    "path": "chem/rates.F90",
+                    "line": 10,
+                    "body": "Use double precision literal",
+                }
+            ],
+            "payload_output_path": str(payload_path),
+            "diff_text": "diff --git a/chem/rates.F90 b/chem/rates.F90\n--- a/chem/rates.F90\n+++ b/chem/rates.F90\n@@ -8,4 +8,4 @@\n+  rate = 1.0\n",
+            "overview": "Adds rate calculation.",
+        },
+    )
+    data = json.loads(_tool_text(res))
+    assert data["database_enabled"] is False
+    assert data["db_path"] is None
+    assert data["inserted_count"] == 0
+    assert data["updated_count"] == 0
+    assert data["recorded_comments"] == []
+    assert payload_path.is_file()
+    assert Path(data["review_body_path"]).is_file()

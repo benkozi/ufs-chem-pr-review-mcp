@@ -4,8 +4,8 @@ description: >-
   Audit, fetch, and synchronize the repository's code review skills (.agents/skills/review-pr/SKILL.md),
   editor rules (.agents/rules/*.md), MCP guideline resources (src/ufs_chem_pr_review_mcp/resources/guidelines/*.md),
   and static rule engines against authoritative upstream sources (github/awesome-copilot, NOAA-EMC/omd-skills
-  & omd-docs-mcp, NCO EE2 standards, Ponytail skills, ESMF/PIO/CF docs, and historical Copilot/peer review
-  patterns in data/ufs_chem_reviews.sqlite3). Use this skill whenever the user asks to refresh, update,
+  & omd-docs-mcp, NCO EE2 standards, Ponytail skills, ESMF/PIO/CF docs, and optional historical Copilot/peer
+  review patterns in $UFS_PR_REVIEW_DB_PATH). Use this skill whenever the user asks to refresh, update,
   or sync reviewer skills, guidelines, or code review conventions.
 ---
 
@@ -84,8 +84,8 @@ When refreshing reviewer skills and guidelines, inspect and reconcile against al
    - https://github.com/ufs-community/ufs-chem-container
    - https://github.com/benkozi/ufs-chem-assay
    - https://github.com/ufs-community/ufs-ci-tools
-2. **Historical Peer & GitHub Copilot Review Patterns (`data/ufs_chem_reviews.sqlite3`)**:
-   - Sample recent `copilot-pull-request-reviewer` and peer comments in `data/ufs_chem_reviews.sqlite3` to verify inline comment ergonomics.
+2. **Historical Peer & GitHub Copilot Review Patterns (Optional `$UFS_PR_REVIEW_DB_PATH`)**:
+   - When `UFS_PR_REVIEW_DB_PATH` is configured and exists, sample recent `copilot-pull-request-reviewer` and peer comments to verify inline comment ergonomics. Skip cleanly in DB-less mode.
    - Enforce our team **Review Comment Template** conventions:
      - Report metadata header bullets (`Location` with backticked relative paths and **no `file:///` links**, `Recommended Post Location`, `Tag`).
      - Ready-to-paste comment body:
@@ -133,19 +133,24 @@ gh repo clone NOAA-EMC/omd-skills scratch/upstream_omd_skills -- --depth 1 --bra
 
 ### Step 2: Inspect Local Ponytail Plugin & Historical Copilot Comments
 1. Read `/Users/bkoziol/.gemini/config/plugins/ponytail/skills/ponytail-review/SKILL.md` to check for any updated Ponytail rules or tags.
-2. Sample recent peer and Copilot review comments from `data/ufs_chem_reviews.sqlite3` to check for emerging domain patterns across `CATChem`, `CECE`, and `HELM`:
+2. If `UFS_PR_REVIEW_DB_PATH` is set and points to an existing SQLite database, sample recent peer and Copilot review comments to check for emerging domain patterns across `CATChem`, `CECE`, and `HELM` (skip cleanly in DB-less mode):
    ```bash
-   uv run python -c "
-   import sqlite3
-   con = sqlite3.connect('data/ufs_chem_reviews.sqlite3')
-   rows = con.execute('''
-       SELECT author_login, path, substr(body, 1, 200)
-       FROM review_comments
-       ORDER BY created_at DESC LIMIT 15
-   ''').fetchall()
-   for r in rows:
-       print(r)
-   "
+   if [ -n "${UFS_PR_REVIEW_DB_PATH:-}" ] && [ -f "${UFS_PR_REVIEW_DB_PATH}" ]; then
+     uv run python -c "
+     import os, pathlib, sqlite3
+     db = pathlib.Path(os.environ['UFS_PR_REVIEW_DB_PATH']).expanduser().resolve()
+     con = sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True)
+     rows = con.execute('''
+         SELECT author_login, path, substr(body, 1, 200)
+         FROM review_comments
+         ORDER BY created_at DESC LIMIT 15
+     ''').fetchall()
+     for r in rows:
+         print(r)
+     "
+   else
+     echo "DB-less mode: skipping historical review sampling."
+   fi
    ```
 
 ### Step 3: Filter & Distill Updates into Local Skills & Guidelines

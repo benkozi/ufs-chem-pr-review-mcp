@@ -174,6 +174,25 @@ class DomainFinding(BaseModel):
     )
 
 
+class DatabaseUnavailableResponse(BaseModel):
+    """Structured response returned by DB-backed MCP tools when running in DB-less mode."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    database_enabled: bool = Field(
+        default=False,
+        description="Indicates whether an external SQLite review database is active",
+    )
+    tool: str = Field(description="Name of the MCP tool that requested database access")
+    configured_env_var: str = Field(
+        default="UFS_PR_REVIEW_DB_PATH",
+        description="Environment variable used to configure the external SQLite review database",
+    )
+    message: str = Field(
+        description="Human-readable explanation and setup instructions for attaching or creating a database"
+    )
+
+
 class ReviewContextResponse(BaseModel):
     """Structured context payload served by evaluate_pr and evaluate_diff."""
 
@@ -184,6 +203,10 @@ class ReviewContextResponse(BaseModel):
         default=None, description="PR number, if evaluated from GitHub"
     )
     review_mode: ReviewMode = Field(description="Review mode requested")
+    database_enabled: bool = Field(
+        default=True,
+        description="Whether historical review precedent lookup was backed by an active SQLite database",
+    )
     touched_files: list[str] = Field(description="List of files modified in the PR")
     detected_languages: list[SupportedLanguage] = Field(
         description="Languages touched in this diff"

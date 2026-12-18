@@ -91,7 +91,7 @@ def test_init_db_and_migration(tmp_db_path: Path) -> None:
 
 
 def test_repository_crud_and_cascade(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
 
     # Upsert repo
@@ -156,7 +156,7 @@ def test_repository_crud_and_cascade(tmp_db_path: Path) -> None:
 
 
 def test_fts_search_and_ranking(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
 
     now = datetime.now(timezone.utc)
@@ -245,7 +245,7 @@ def test_fts_search_and_ranking(tmp_db_path: Path) -> None:
 
 
 def test_query_relevant_comments_scored(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     now = datetime.now(timezone.utc)
     db.upsert_repository("ufs-community/CATChem", "url", "main")
@@ -313,7 +313,7 @@ def test_query_relevant_comments_scored(tmp_db_path: Path) -> None:
 
 
 def test_get_repo_stats(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     now = datetime.now(timezone.utc)
     db.upsert_repository("ufs-community/CATChem", "url", "main")
@@ -351,7 +351,7 @@ def test_get_repo_stats(tmp_db_path: Path) -> None:
 
 def test_db_read_only_and_missing_lookups(tmp_db_path: Path) -> None:
     # Initialize schema first with read_only=False
-    init_db = ReviewDatabase(tmp_db_path, read_only=False)
+    init_db = ReviewDatabase(tmp_db_path, read_only=False, create_if_missing=True)
     init_db.init_schema()
 
     db = ReviewDatabase(tmp_db_path, read_only=True)
@@ -366,7 +366,7 @@ def test_db_read_only_and_missing_lookups(tmp_db_path: Path) -> None:
 
 
 def test_db_unregistered_errors(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     now = datetime.now(timezone.utc)
 
@@ -405,7 +405,7 @@ def test_db_unregistered_errors(tmp_db_path: Path) -> None:
 
 
 def test_db_list_and_update_synced(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     db.upsert_repository("repo/a", "url_a", "main")
     db.upsert_repository("repo/b", "url_b", "develop")
@@ -421,7 +421,7 @@ def test_db_list_and_update_synced(tmp_db_path: Path) -> None:
 
 
 def test_db_search_with_language_filter_and_empty_query(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     now = datetime.now(timezone.utc)
     db.upsert_repository("test/repo", "url", "main")
@@ -463,3 +463,33 @@ def test_db_search_with_language_filter_and_empty_query(tmp_db_path: Path) -> No
         identifiers=None,
     )
     assert isinstance(empty_results, list)
+
+
+def test_db_refuses_implicit_creation_by_default(tmp_path: Path) -> None:
+    missing_dir = tmp_path / "nonexistent_parent"
+    missing_db = missing_dir / "reviews.sqlite3"
+    with pytest.raises(FileNotFoundError):
+        ReviewDatabase(missing_db)
+    assert not missing_db.exists()
+    assert not missing_dir.exists()
+
+    # Directory path must also be rejected
+    with pytest.raises(FileNotFoundError):
+        ReviewDatabase(tmp_path)
+
+
+def test_db_uri_special_chars_and_checkpoint(tmp_path: Path) -> None:
+    special_dir = tmp_path / "My Drive #1"
+    db_file = special_dir / "ufs_chem reviews.sqlite3"
+    creator = ReviewDatabase(db_file, create_if_missing=True)
+    creator.init_schema()
+    creator.upsert_repository("ufs-community/CATChem", "https://example.com", "main")
+    creator.checkpoint()
+
+    # Re-open existing DB without create_if_missing (uses URI mode=rw)
+    rw_db = ReviewDatabase(db_file, create_if_missing=False)
+    assert rw_db.get_repository("ufs-community/CATChem") is not None
+
+    # Re-open read-only (uses URI mode=ro)
+    ro_db = ReviewDatabase(db_file, read_only=True, create_if_missing=False)
+    assert ro_db.get_repository("ufs-community/CATChem") is not None

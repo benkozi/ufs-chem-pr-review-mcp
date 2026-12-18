@@ -15,7 +15,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
 @pytest.fixture
 def test_db(tmp_path: Path) -> ReviewDatabase:
     db_file = tmp_path / "test_reviews.sqlite3"
-    db = ReviewDatabase(db_file)
+    db = ReviewDatabase(db_file, create_if_missing=True)
     db.init_schema()
     return db
 

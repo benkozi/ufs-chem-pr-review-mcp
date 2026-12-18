@@ -203,7 +203,14 @@ class RecordReviewCommentsResponse(BaseModel):
     updated_count: int = Field(
         description="Number of existing comments updated in place"
     )
-    db_path: str = Field(description="Absolute path to the SQLite review database")
+    db_path: str | None = Field(
+        default=None,
+        description="Absolute path to the SQLite review database, or None in DB-less mode",
+    )
+    database_enabled: bool = Field(
+        default=True,
+        description="Whether findings were persisted to an external SQLite database",
+    )
     review_payload_path: str | None = Field(
         default=None,
         description="Absolute path to the generated pending-only review_payload.json file for gh api",

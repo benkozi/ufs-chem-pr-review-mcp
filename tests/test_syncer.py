@@ -143,7 +143,7 @@ def test_github_client_get_pending_review_comments_errors() -> None:
 
 @respx.mock
 def test_sync_repository_end_to_end(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
 
     client = GitHubClient(token="mock_token")
@@ -262,7 +262,7 @@ def test_parse_patch_lines_deletions_and_context() -> None:
 
 @respx.mock
 def test_sync_repository_no_comments(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     client = GitHubClient(token="mock_token")
 
@@ -291,7 +291,7 @@ def test_sync_repository_no_comments(tmp_db_path: Path) -> None:
 
 @respx.mock
 def test_sync_repository_commit_detail_failure(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     client = GitHubClient(token="mock_token")
 

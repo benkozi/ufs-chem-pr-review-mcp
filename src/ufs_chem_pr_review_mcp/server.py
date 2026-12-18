@@ -1,7 +1,9 @@
 """Local Model Context Protocol (MCP) server for UFS-Chem code reviews."""
 
 import json
+import os
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +12,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from ufs_chem_pr_review_mcp.config import Settings
+from ufs_chem_pr_review_mcp.config import Settings, load_repositories_config
 from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
 from ufs_chem_pr_review_mcp.ingest.classifier import detect_language
 from ufs_chem_pr_review_mcp.ingest.client import (
@@ -44,6 +46,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
     parse_review_submodule_ci_status,
 )
 from ufs_chem_pr_review_mcp.models.mcp_tools import (
+    DatabaseUnavailableResponse,
     DomainFinding,
     GuidelineResourceInfo,
     PonytailFinding,
@@ -85,6 +88,65 @@ def _split_diff_by_file(diff_text: str) -> dict[str, str]:
     return files
 
 
+def _db_unavailable_json(tool_name: str) -> str:
+    """Serialize a structured response indicating no review database is attached."""
+    resp = DatabaseUnavailableResponse(
+        tool=tool_name,
+        message=(
+            "No review database is configured (UFS_PR_REVIEW_DB_PATH is unset or does not exist). "
+            "Set UFS_PR_REVIEW_DB_PATH to an existing SQLite database, post an issue to obtain "
+            "a copy, or create one from scratch with the 'create-review-db' skill / "
+            "'ufs-chem-pr-review-sync --create-db --db <path>'."
+        ),
+    )
+    return resp.model_dump_json(indent=2)
+
+
+def _open_optional_database(active_db_path: Path | None) -> ReviewDatabase | None:
+    """Open an existing SQLite review database if configured, or return None for DB-less mode."""
+    if active_db_path is None:
+        logger.info(
+            "UFS_PR_REVIEW_DB_PATH is not set; starting MCP server in DB-less mode."
+        )
+        return None
+
+    resolved = active_db_path.expanduser()
+    if not resolved.is_file():
+        logger.warning(
+            "Configured database path does not exist (%s); starting MCP server in DB-less mode "
+            "without creating a database. Use the 'create-review-db' skill or "
+            "'ufs-chem-pr-review-sync --create-db --db <path>' to create one.",
+            resolved,
+        )
+        return None
+
+    try:
+        if os.access(resolved, os.W_OK):
+            candidate = ReviewDatabase(
+                resolved, read_only=False, create_if_missing=False
+            )
+            candidate.init_schema()
+            return candidate
+        candidate = ReviewDatabase(resolved, read_only=True, create_if_missing=False)
+        conn = candidate.get_connection()
+        try:
+            conn.execute("SELECT 1;")
+        finally:
+            conn.close()
+        logger.info(
+            "Database path %s is read-only; starting MCP server in read-only DB mode.",
+            resolved,
+        )
+        return candidate
+    except (sqlite3.DatabaseError, OSError) as exc:
+        logger.warning(
+            "Could not open review database at %s (%s); falling back to DB-less mode.",
+            resolved,
+            exc,
+        )
+        return None
+
+
 def _build_context_response(
     diff_text: str,
     target_repo: str,
@@ -92,7 +154,7 @@ def _build_context_response(
     review_mode: ReviewMode,
     include_ponytail: bool,
     max_context_comments: int,
-    db: ReviewDatabase,
+    db: ReviewDatabase | None,
     existing_pr_comments: list[ExistingPrComment] | None = None,
 ) -> ReviewContextResponse:
     """Analyze diff, run rules, and retrieve historical context."""
@@ -129,24 +191,35 @@ def _build_context_response(
             if dom.patch:
                 suggested_patches.append(dom.patch)
 
-    # Retrieve historical comments
-    history = db.query_relevant_comments(
-        target_repo=target_repo,
-        touched_files=touched_files,
-        languages=list(detected_languages),
-        limit=max_context_comments,
-    )
-
-    prompt = (
-        "Please review this pull request diff using the historical review context, "
-        "automated ponytail over-engineering findings, and domain correctness rules provided. "
-        "Produce a Critical Summary covering high-risk issues, lines removable, and inline suggestions."
-    )
+    # Retrieve historical comments when an external database is attached
+    if db is not None:
+        history = db.query_relevant_comments(
+            target_repo=target_repo,
+            touched_files=touched_files,
+            languages=list(detected_languages),
+            limit=max_context_comments,
+        )
+        database_enabled = True
+        prompt = (
+            "Please review this pull request diff using the historical review context, "
+            "automated ponytail over-engineering findings, and domain correctness rules provided. "
+            "Produce a Critical Summary covering high-risk issues, lines removable, and inline suggestions."
+        )
+    else:
+        history = []
+        database_enabled = False
+        prompt = (
+            "Please review this pull request diff using the automated ponytail over-engineering "
+            "findings and domain correctness rules provided (running in DB-less mode without "
+            "historical review precedents). Produce a Critical Summary covering high-risk issues, "
+            "lines removable, and inline suggestions."
+        )
 
     return ReviewContextResponse(
         repo=target_repo,
         pr_number=pr_number,
         review_mode=review_mode,
+        database_enabled=database_enabled,
         touched_files=touched_files,
         detected_languages=list(detected_languages),
         historical_matches=history,
@@ -370,13 +443,12 @@ def _parse_existing_comments(
 def create_mcp_server(db_path: Path | None = None) -> FastMCP:
     """Initialize and configure the FastMCP server instance."""
     settings = Settings()
-    active_db_path = db_path or settings.db_path
+    active_db_path = db_path if db_path is not None else settings.db_path
 
     # Configure logging strictly to sys.stderr to protect stdout JSON-RPC transport
     configure_logging(level=settings.log_level, stream=sys.stderr)
 
-    db = ReviewDatabase(active_db_path)
-    db.init_schema()
+    db = _open_optional_database(active_db_path)
 
     mcp = FastMCP("ufs-chem-pr-review-mcp")
 
@@ -486,6 +558,8 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         has_diff_followup_only: bool = False,
         limit: int = 10,
     ) -> str:
+        if db is None:
+            return _db_unavailable_json("search_review_history")
         results = db.search_review_comments(
             query=query,
             repo=repo,
@@ -503,6 +577,8 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         description="Retrieves review statistics for a UFS-Chem repository (total PRs, comments, top reviewers, followup acceptance rate).",
     )
     def get_repo_review_stats(repo: str) -> str:
+        if db is None:
+            return _db_unavailable_json("get_repo_review_stats")
         stats = db.get_repo_stats(repo)
         return json.dumps(stats, indent=2)
 
@@ -578,7 +654,11 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
     # 7. record_review_comments
     @mcp.tool(
         annotations=MUTATING_ANNOTATIONS,
-        description="Immediately records code review comments and findings into the local review database (data/ufs_chem_reviews.sqlite3) and writes a pending-only review_payload.json alongside review_file_path for gh api.",
+        description=(
+            "Records code review comments and findings into the configured external SQLite "
+            "review database (when UFS_PR_REVIEW_DB_PATH is set and writable) and always writes "
+            "a pending-only review_payload.json alongside review_file_path for gh api."
+        ),
     )
     def record_review_comments(
         repo: str | None = None,
@@ -669,11 +749,26 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
                 }
             )
 
-        inserted, updated, summaries = db.record_local_review_comments(
-            repo_name=target_repo,
-            pr_number=target_pr,
-            comments=parsed_comments,
-        )
+        if db is not None and not db.read_only:
+            inserted, updated, summaries = db.record_local_review_comments(
+                repo_name=target_repo,
+                pr_number=target_pr,
+                comments=parsed_comments,
+            )
+            db_enabled = True
+            db_path_str: str | None = str(db.db_path)
+        else:
+            inserted = 0
+            updated = 0
+            summaries = []
+            db_enabled = False
+            db_path_str = str(db.db_path) if db is not None else None
+            logger.info(
+                "Skipping SQLite persistence for %s#%s (%s); continuing with review_payload.json generation.",
+                target_repo,
+                target_pr,
+                "read-only database" if db is not None else "DB-less mode",
+            )
 
         written_payload_str: str | None = None
         written_body_str: str | None = None
@@ -755,7 +850,8 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             total_received=len(parsed_comments),
             inserted_count=inserted,
             updated_count=updated,
-            db_path=str(db.db_path),
+            db_path=db_path_str,
+            database_enabled=db_enabled,
             review_payload_path=written_payload_str,
             review_body_path=written_body_str,
             recorded_comments=summaries,
@@ -766,7 +862,23 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
     @mcp.resource("ufs-chem://repositories")
     def get_repositories_resource() -> str:
         """JSON listing of all tracked UFS-Chem repositories."""
-        repos = db.list_repositories()
+        if db is not None:
+            repos = db.list_repositories()
+        else:
+            try:
+                cfg = load_repositories_config(settings.config_file)
+                repos = [
+                    {
+                        "name": r.name,
+                        "url": r.url,
+                        "default_branch": r.default_branch,
+                        "last_synced_at": "",
+                    }
+                    for r in cfg.repositories
+                    if r.enabled
+                ]
+            except FileNotFoundError:
+                repos = []
         return json.dumps(repos, indent=2)
 
     @mcp.resource("ufs-chem://guidelines")

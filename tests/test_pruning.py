@@ -14,7 +14,7 @@ from ufs_chem_pr_review_mcp.models.common import (
 
 
 def test_prune_database_no_policies(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
     conn = sqlite3.connect(tmp_db_path)
     deleted = prune_database(conn, retention_days=None, max_records_per_repo=None)
@@ -23,7 +23,7 @@ def test_prune_database_no_policies(tmp_db_path: Path) -> None:
 
 
 def test_prune_database_retention_days(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
 
     old_date = datetime.now(timezone.utc) - timedelta(days=120)
@@ -109,7 +109,7 @@ def test_prune_database_retention_days(tmp_db_path: Path) -> None:
 
 
 def test_prune_database_max_records_per_repo(tmp_db_path: Path) -> None:
-    db = ReviewDatabase(tmp_db_path)
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
     db.init_schema()
 
     now = datetime.now(timezone.utc)
