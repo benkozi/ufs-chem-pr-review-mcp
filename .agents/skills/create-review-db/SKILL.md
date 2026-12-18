@@ -76,7 +76,7 @@ print(f'Repos: {repos}, PRs: {prs}, Comments: {comments}, FTS5 rows: {fts}, Late
 ### Step 5: Present Summary & `UFS_PR_REVIEW_DB_PATH` Wiring Instructions
 Report the database stats and provide ready-to-paste wiring snippets:
 
-1. **MCP Client Configuration (`~/.gemini/config/mcp_config.json`)**:
+1. **MCP Client Configuration** *(add to your MCP client's configuration file, e.g. `mcp_config.json`, `.mcp.json`, or Claude/Cursor/Gemini settings)*:
    ```json
    "env": {
      "UFS_PR_REVIEW_DB_PATH": "<absolute_target_path>",

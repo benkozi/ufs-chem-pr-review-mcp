@@ -77,7 +77,7 @@ To enable historical PR review precedent search (`search_review_history`, `get_r
 
 - **Obtain an existing copy**: Please **[post an issue](https://github.com/benkozi/ufs-chem-pr-review-mcp/issues/new)** on this repository if you would like to figure out how to get an existing copy of the historical review database.
 - **Create a database from scratch** *(explicit opt-in only — never created automatically)*:
-  - Use the **`create-review-db`** Antigravity workspace skill, **or**
+  - Use the **`create-review-db`** workspace skill (`.agents/skills/create-review-db/SKILL.md`), **or**
   - Run `ufs-chem-pr-review-sync` with `--create-db` and an external `--db` path:
     ```bash
     uv run ufs-chem-pr-review-sync \
@@ -98,7 +98,9 @@ You can run the MCP server using either **`uv` (recommended)** or a **Docker con
 
 #### Option A: Native Execution with `uv` (Recommended)
 
-##### MCP Client Configuration (`~/.gemini/config/mcp_config.json`)
+##### MCP Client Configuration
+
+Add the following entry to your MCP client's configuration file (e.g., `mcp_config.json`, `.mcp.json`, Claude Desktop / Claude Code, Cursor, Codex, or Gemini CLI settings):
 ```json
 {
   "mcpServers": {
@@ -138,7 +140,7 @@ docker build -t ufs-chem-pr-review-mcp:latest .
 ```
 *(Optionally specify a branch or tag: `docker build --build-arg REPO_REF=main -t ufs-chem-pr-review-mcp:latest .`)*
 
-##### 2. Configure MCP Client with Docker (`~/.gemini/config/mcp_config.json`)
+##### 2. Configure Your MCP Client with Docker
 ```json
 {
   "mcpServers": {
@@ -169,7 +171,7 @@ docker build -t ufs-chem-pr-review-mcp:latest .
 ### 4. Verification & Example Prompts
 
 After saving your configuration and restarting your client:
-1. In Antigravity / Gemini: Open **Additional Options (...) > MCP Servers** and confirm `ufs-chem-pr-review` is connected.
+1. Confirm that `ufs-chem-pr-review` is connected in your MCP client's server status list.
 2. Test a query with the assistant:
    - **DB-less or DB mode**: *"List available coding guidelines from ufs-chem-pr-review."*
    - **With `UFS_PR_REVIEW_DB_PATH` configured**: *"Show me review statistics for ufs-community/CATChem using ufs-chem-pr-review."*
@@ -306,9 +308,9 @@ For multi-repository UFS pull requests (such as `ufs-community/ufs-weather-model
 
 ---
 
-## Antigravity Workspace Skills
+## Agent Workspace Skills
 
-The repository includes ready-to-use workspace skills in `.agents/skills/`:
+The repository includes ready-to-use, agent-agnostic skills in `.agents/skills/` following the standard `SKILL.md` layout (compatible with skill-aware AI coding agents such as Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, and Antigravity):
 
 - **`create-review-db`** (`.agents/skills/create-review-db/SKILL.md`):
   Explicitly bootstraps and populates a brand-new external SQLite review database from scratch via `ufs-chem-pr-review-sync --create-db`, verifies schema/FTS5 health, and outputs `UFS_PR_REVIEW_DB_PATH` wiring instructions. Never auto-triggered.
