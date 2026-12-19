@@ -73,14 +73,14 @@ A recursive stack can span multiple GitHub organizations (e.g., `ufs-community` 
 ```bash
 # 1. Read-only pre-flight check (default mode):
 #    Verifies PR open state, commit SHA freshness, self-authored PRs, and existing pending drafts
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
   --dry-run
 
 # 2. Batch-stage PENDING reviews (inline comments only; strictly pending-only safe):
 #    Writes staged_reviews.json and prints clickable /files URLs for Web UI curation.
 #    Handles existing pending drafts via --on-existing-pending {skip,fail,replace} (default: skip).
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
   --stage
 
@@ -89,7 +89,7 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
 
 # 4. Submit the exact curated PENDING reviews WITH review_payload_body.md attached:
 #    Calls POST /repos/{owner}/{repo}/pulls/{pr}/reviews/{review_id}/events
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
   --submit
 ```
@@ -100,7 +100,7 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
 - **Auto verdict**: `--event auto` pre-selects each node's `recommended_verdict` from `stack_manifest.json` (falling back to `REQUEST_CHANGES`).
 - **Per-PR overrides**: repeatable `--pr-event owner/repo#pr=EVENT` for non-interactive `--yes` runs:
   ```bash
-  GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+  uv run ufs-chem-pr-review-post \
     --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
     --submit --event REQUEST_CHANGES \
     --pr-event NOAA-EMC/ufsatm#1181=APPROVE \
@@ -120,7 +120,7 @@ Steps through each PR one at a time, automatically copies `review_payload_body.m
 ### Single-PR Usage
 `ufs-chem-pr-review-post` also works on standalone single-PR reviews without a manifest:
 ```bash
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --pr-url https://github.com/ufs-community/CATChem/pull/123 \
   --payload reviews/catchem-123/review_payload.json \
   --stage
@@ -130,30 +130,9 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
 
 ## 3. External Historical Review Database (`UFS_PR_REVIEW_DB_PATH`)
 
-By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** without creating any SQLite files. To enable historical review precedent search (`search_review_history`, `get_repo_review_stats`, and FTS5 precedent matching in `evaluate_pr` / `evaluate_diff`), attach an external SQLite database via `UFS_PR_REVIEW_DB_PATH`:
+By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** without creating any SQLite files. To enable historical review precedent search (`search_review_history`, `get_repo_review_stats`, and stratified FTS5 `bm25()` precedent matching in `evaluate_pr` / `evaluate_diff`), attach an external SQLite database via `UFS_PR_REVIEW_DB_PATH`.
 
-- **Obtain an existing copy**: [Open an issue](https://github.com/benkozi/ufs-chem-pr-review-mcp/issues/new) on this repository to request a snapshot.
-- **Create from scratch** *(explicit opt-in only — `ufs-chem-pr-review-sync` never creates a DB unless `--create-db` is passed)*:
-  ```bash
-  # Explicitly create a new database outside the Git repo
-  uv run ufs-chem-pr-review-sync \
-    --create-db \
-    --db ~/ufs-chem-data/ufs_chem_reviews.sqlite3 \
-    --config config/repositories.yaml
-
-  # Incrementally refresh an existing database configured via UFS_PR_REVIEW_DB_PATH
-  export UFS_PR_REVIEW_DB_PATH=~/ufs-chem-data/ufs_chem_reviews.sqlite3
-  uv run ufs-chem-pr-review-sync --config config/repositories.yaml
-
-  # Sync a single repository with optional retention pruning
-  uv run ufs-chem-pr-review-sync \
-    --db ~/ufs-chem-data/ufs_chem_reviews.sqlite3 \
-    --repo ufs-community/CATChem \
-    --retention-days 180 \
-    --max-records 500
-  ```
-- **Sync hygiene**: Place the SQLite file outside the Git repository and avoid writing directly to a live Dropbox / Google Drive synced folder; copy checkpointed `.sqlite3` snapshots after sync completes.
-- **MCP client wiring**: Add `"UFS_PR_REVIEW_DB_PATH": "/absolute/path/to/ufs_chem_reviews.sqlite3"` to `"env"` in your MCP client config (or mount `-v /path/to/db-dir:/data:ro -e UFS_PR_REVIEW_DB_PATH=/data/ufs_chem_reviews.sqlite3` in Docker).
+See [**`docs/review-database.md`**](review-database.md) for the complete guide to creating (`--create-db`), incrementally refreshing, opting into `ufs-weather-model` (`--group ufs-weather-model`), configuring rate-limit safety, and live-tuning retrieval weights in `config/repositories.yaml`.
 
 ---
 

@@ -342,7 +342,19 @@ async def test_record_review_comments_auto_fetches_diff(
     data1 = json.loads(_tool_text(res1))
     assert data1["review_payload_path"] is not None
 
-    # 2. GitHubClient.get_pr_diff fails, fallback to gh pr diff succeeds
+    # 2. Without overwrite=True, writing into the same directory refuses to clobber
+    res_blocked = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CATChem",
+            "pr_number": 102,
+            "review_file_path": str(md_path),
+        },
+    )
+    data_blocked = json.loads(_tool_text(res_blocked))
+    assert "Refusing to overwrite" in data_blocked["error"]
+
+    # 3. GitHubClient.get_pr_diff fails, fallback to gh pr diff succeeds (explicit overwrite=True)
     def raise_client_err(self: Any, repo: str, pr: int) -> str:
         raise RuntimeError("API error")
 
@@ -360,12 +372,13 @@ async def test_record_review_comments_auto_fetches_diff(
             "repo": "ufs-community/CATChem",
             "pr_number": 102,
             "review_file_path": str(md_path),
+            "overwrite": True,
         },
     )
     data2 = json.loads(_tool_text(res2))
     assert data2["review_payload_path"] is not None
 
-    # 3. Both GitHubClient.get_pr_diff and subprocess.run fail
+    # 4. Both GitHubClient.get_pr_diff and subprocess.run fail
     def raise_subproc_err(*a: Any, **kw: Any) -> Any:
         raise OSError("gh not found")
 
@@ -376,6 +389,7 @@ async def test_record_review_comments_auto_fetches_diff(
             "repo": "ufs-community/CATChem",
             "pr_number": 103,
             "review_file_path": str(md_path),
+            "overwrite": True,
         },
     )
     data3 = json.loads(_tool_text(res3))

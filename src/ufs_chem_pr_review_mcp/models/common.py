@@ -65,3 +65,23 @@ class ReviewEvent(str, Enum):
     COMMENT = "COMMENT"
     REQUEST_CHANGES = "REQUEST_CHANGES"
     APPROVE = "APPROVE"
+
+
+class RepoDomain(str, Enum):
+    """Scientific or engineering domain of a monitored repository."""
+
+    CHEM = "chem"
+    ATMOSPHERE = "atmosphere"
+    COUPLING = "coupling"
+    OCEAN = "ocean"
+    WAVES = "waves"
+    LAND = "land"
+    INFRA = "infra"
+
+
+class RepoTier(str, Enum):
+    """Sync and retrieval priority tier for a monitored repository."""
+
+    CORE = "core"
+    ADJACENT = "adjacent"
+    ECOSYSTEM = "ecosystem"

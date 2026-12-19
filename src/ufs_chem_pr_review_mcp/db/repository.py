@@ -4,12 +4,15 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from ufs_chem_pr_review_mcp.config import RetrievalWeightsConfig
 from ufs_chem_pr_review_mcp.db.schema import init_db
 from ufs_chem_pr_review_mcp.logs import get_logger
 from ufs_chem_pr_review_mcp.models.common import (
     DiffFollowUpStatus,
+    RepoDomain,
+    RepoTier,
     ReviewCategory,
     SupportedLanguage,
 )
@@ -29,17 +32,99 @@ logger = get_logger("db.repository")
 # Regex to extract alphanumeric tokens and identifiers for safe FTS5 queries
 TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9_]+")
 
+# Portable engineering categories that receive the cross-cutting multiplier floor across domains
+CROSS_CUTTING_CATEGORIES: frozenset[ReviewCategory] = frozenset(
+    {
+        ReviewCategory.ESMF_NUOPC,
+        ReviewCategory.CONCURRENCY_HPC,
+        ReviewCategory.BUILD_PACKAGING,
+        ReviewCategory.CI_TESTING,
+    }
+)
 
-def sanitize_fts_query(query: str) -> str:
+# Generic boilerplate file stems excluded from multi-file OR FTS5 queries
+BOILERPLATE_FTS_TOKENS: frozenset[str] = frozenset(
+    {
+        "readme",
+        "cmakelists",
+        "makefile",
+        "init",
+        "main",
+        "test",
+        "tests",
+        "config",
+        "utils",
+        "common",
+        "types",
+        "mod",
+    }
+)
+
+# Symmetric adjacent domain pairs receiving adjacent_domain_multiplier
+ADJACENT_DOMAIN_PAIRS: frozenset[frozenset[RepoDomain]] = frozenset(
+    {
+        frozenset({RepoDomain.CHEM, RepoDomain.ATMOSPHERE}),
+        frozenset({RepoDomain.CHEM, RepoDomain.COUPLING}),
+        frozenset({RepoDomain.ATMOSPHERE, RepoDomain.COUPLING}),
+        frozenset({RepoDomain.COUPLING, RepoDomain.OCEAN}),
+        frozenset({RepoDomain.COUPLING, RepoDomain.WAVES}),
+        frozenset({RepoDomain.COUPLING, RepoDomain.LAND}),
+    }
+)
+
+
+def compute_domain_multiplier(
+    target_repo: str,
+    cand_repo: str,
+    target_domain: RepoDomain | None,
+    cand_domain: RepoDomain,
+    weights: RetrievalWeightsConfig | None = None,
+) -> float:
+    """Compute repo/domain affinity multiplier for a candidate repository."""
+    w = weights or RetrievalWeightsConfig()
+    if target_repo.lower() == cand_repo.lower():
+        return w.same_repo_multiplier
+    if target_domain is None:
+        return w.adjacent_domain_multiplier
+    if cand_domain == target_domain:
+        return w.same_domain_multiplier
+    if (
+        RepoDomain.INFRA in (target_domain, cand_domain)
+        or frozenset({target_domain, cand_domain}) in ADJACENT_DOMAIN_PAIRS
+    ):
+        return w.adjacent_domain_multiplier
+    return w.distant_domain_multiplier
+
+
+def sanitize_fts_query(
+    query: str,
+    operator: Literal["AND", "OR"] = "AND",
+    *,
+    filter_boilerplate: bool = False,
+    max_tokens: int | None = None,
+) -> str:
     """Sanitize user or LLM search query for SQLite FTS5 to avoid syntax errors.
 
     Strips dangerous characters and operators, wraps tokens in double quotes,
-    joined by implicit AND.
+    joined by implicit AND (default) or explicit OR.
     """
     tokens = TOKEN_PATTERN.findall(query)
+    if filter_boilerplate:
+        seen: set[str] = set()
+        filtered: list[str] = []
+        for t in tokens:
+            tl = t.lower()
+            if len(t) < 2 or tl in BOILERPLATE_FTS_TOKENS or tl in seen:
+                continue
+            seen.add(tl)
+            filtered.append(t)
+        tokens = filtered
+    if max_tokens is not None and len(tokens) > max_tokens:
+        tokens = sorted(tokens, key=lambda t: (-len(t), t.lower()))[:max_tokens]
     if not tokens:
         return '""'
-    return " ".join(f'"{t}"' for t in tokens)
+    joiner = " OR " if operator == "OR" else " "
+    return joiner.join(f'"{t}"' for t in tokens)
 
 
 def compute_match_score(
@@ -50,17 +135,28 @@ def compute_match_score(
     has_diff_followup: bool,
     criticality: int,
     bm25_rank: float = 0.0,
+    same_repo: bool = True,
+    domain_multiplier: float = 1.0,
+    category: ReviewCategory | None = None,
+    repo_base_weight: float = 1.0,
+    weights: RetrievalWeightsConfig | None = None,
 ) -> float:
     """Compute deterministic relevance score of a historical comment against an evaluated diff file."""
+    w = weights or RetrievalWeightsConfig()
     score = 0.0
 
-    # Path proximity
-    c_path = Path(comment_path)
-    d_path = Path(diff_path)
-    if c_path == d_path:
-        score += 50.0
-    elif c_path.parent == d_path.parent and c_path.parent != Path("."):
-        score += 25.0
+    # Path proximity (repo-scoped so cross-repo CMakeLists.txt collisions do not dominate)
+    if diff_path:
+        c_path = Path(comment_path)
+        d_path = Path(diff_path)
+        if c_path == d_path:
+            score += (
+                w.same_repo_exact_path_bonus
+                if same_repo
+                else w.cross_repo_exact_path_bonus
+            )
+        elif c_path.parent == d_path.parent and c_path.parent != Path("."):
+            score += 25.0 if same_repo else 5.0
 
     # Language match
     if comment_lang == diff_lang and diff_lang != SupportedLanguage.UNKNOWN:
@@ -77,7 +173,13 @@ def compute_match_score(
     if bm25_rank < 0:
         score += min(15.0, abs(bm25_rank))
 
-    return round(score, 2)
+    eff_mult = domain_multiplier
+    if category in CROSS_CUTTING_CATEGORIES:
+        eff_mult = max(eff_mult, w.cross_cutting_floor)
+    if not same_repo:
+        eff_mult *= repo_base_weight
+
+    return round(score * eff_mult, 2)
 
 
 class ReviewDatabase:
@@ -92,10 +194,28 @@ class ReviewDatabase:
         self.db_path = db_path.expanduser()
         self.read_only = read_only
         self.create_if_missing = create_if_missing
+        self._v2_repo_columns: bool | None = None
         if self.create_if_missing:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         elif not self.db_path.is_file():
             raise FileNotFoundError(f"SQLite database not found: {self.db_path}")
+
+    def _has_v2_repo_columns(self, conn: sqlite3.Connection) -> bool:
+        """Check whether the repositories table includes v2 domain/tier/base_weight columns."""
+        if self._v2_repo_columns is not None:
+            return self._v2_repo_columns
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA table_info(repositories);")
+        cols = {str(row[1]) for row in cursor.fetchall()}
+        has_v2 = {"domain", "tier", "base_weight"}.issubset(cols)
+        self._v2_repo_columns = has_v2
+        if not has_v2:
+            logger.warning(
+                "Review database %s is on schema v1 (missing domain/tier/base_weight columns); "
+                "falling back to defaults. Run 'ufs-chem-pr-review-sync' to migrate to v2.",
+                self.db_path,
+            )
+        return has_v2
 
     def get_connection(self) -> sqlite3.Connection:
         """Create and return a new SQLite database connection."""
@@ -118,6 +238,7 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             init_db(conn)
+            self._v2_repo_columns = None
         finally:
             conn.close()
 
@@ -131,37 +252,81 @@ class ReviewDatabase:
             conn.close()
 
     def upsert_repository(
-        self, name: str, url: str, default_branch: str = "main"
+        self,
+        name: str,
+        url: str,
+        default_branch: str = "main",
+        domain: RepoDomain = RepoDomain.CHEM,
+        tier: RepoTier = RepoTier.CORE,
+        base_weight: float = 1.0,
     ) -> int:
-        """Insert or update a repository record."""
+        """Insert or update a repository record (case-insensitive on name)."""
         now = datetime.now(timezone.utc).isoformat()
         conn = self.get_connection()
         try:
             cursor = conn.cursor()
             cursor.execute(
-                """
-                INSERT INTO repositories (name, url, default_branch, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                    url = excluded.url,
-                    default_branch = excluded.default_branch,
-                    updated_at = excluded.updated_at
-                RETURNING id;
-                """,
-                (name, url, default_branch, now, now),
+                "SELECT id FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (name,),
             )
-            row = cursor.fetchone()
+            existing = cursor.fetchone()
+            if existing is not None:
+                repo_id = int(existing["id"])
+                cursor.execute(
+                    """
+                    UPDATE repositories
+                    SET name = ?, url = ?, default_branch = ?,
+                        domain = ?, tier = ?, base_weight = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        name,
+                        url,
+                        default_branch,
+                        domain.value,
+                        tier.value,
+                        base_weight,
+                        now,
+                        repo_id,
+                    ),
+                )
+            else:
+                cursor.execute(
+                    """
+                    INSERT INTO repositories (
+                        name, url, default_branch, domain, tier, base_weight,
+                        created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING id;
+                    """,
+                    (
+                        name,
+                        url,
+                        default_branch,
+                        domain.value,
+                        tier.value,
+                        base_weight,
+                        now,
+                        now,
+                    ),
+                )
+                repo_id = int(cursor.fetchone()["id"])
             conn.commit()
-            return int(row["id"])
+            return repo_id
         finally:
             conn.close()
 
     def get_repository(self, name: str) -> dict[str, str] | None:
-        """Fetch repository details by name."""
+        """Fetch repository details by name (case-insensitive)."""
         conn = self.get_connection()
         try:
+            has_v2 = self._has_v2_repo_columns(conn)
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM repositories WHERE name = ?;", (name,))
+            cursor.execute(
+                "SELECT * FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (name,),
+            )
             row = cursor.fetchone()
             if not row:
                 return None
@@ -170,6 +335,9 @@ class ReviewDatabase:
                 "name": str(row["name"]),
                 "url": str(row["url"]),
                 "default_branch": str(row["default_branch"]),
+                "domain": str(row["domain"]) if has_v2 else RepoDomain.CHEM.value,
+                "tier": str(row["tier"]) if has_v2 else RepoTier.CORE.value,
+                "base_weight": str(row["base_weight"]) if has_v2 else "1.0",
                 "last_synced_at": str(row["last_synced_at"])
                 if row["last_synced_at"]
                 else "",
@@ -181,6 +349,7 @@ class ReviewDatabase:
         """List all tracked repositories."""
         conn = self.get_connection()
         try:
+            has_v2 = self._has_v2_repo_columns(conn)
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM repositories ORDER BY name ASC;")
             rows = cursor.fetchall()
@@ -189,6 +358,9 @@ class ReviewDatabase:
                     "name": str(r["name"]),
                     "url": str(r["url"]),
                     "default_branch": str(r["default_branch"]),
+                    "domain": str(r["domain"]) if has_v2 else RepoDomain.CHEM.value,
+                    "tier": str(r["tier"]) if has_v2 else RepoTier.CORE.value,
+                    "base_weight": str(r["base_weight"]) if has_v2 else "1.0",
                     "last_synced_at": str(r["last_synced_at"])
                     if r["last_synced_at"]
                     else "",
@@ -199,14 +371,35 @@ class ReviewDatabase:
             conn.close()
 
     def update_repo_synced_at(self, name: str, synced_at: datetime) -> None:
-        """Update last_synced_at timestamp for a repository."""
+        """Update last_synced_at timestamp for a repository (case-insensitive)."""
         conn = self.get_connection()
         try:
             conn.execute(
-                "UPDATE repositories SET last_synced_at = ?, updated_at = ? WHERE name = ?;",
+                "UPDATE repositories SET last_synced_at = ?, updated_at = ? WHERE LOWER(name) = LOWER(?);",
                 (synced_at.isoformat(), synced_at.isoformat(), name),
             )
             conn.commit()
+        finally:
+            conn.close()
+
+    def get_repo_pr_watermarks(self, repo_name: str) -> dict[int, tuple[str, str]]:
+        """Return mapping of pr_number -> (state, updated_at_iso) for incremental sync."""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT pr.pr_number, pr.state, pr.updated_at
+                FROM pull_requests pr
+                JOIN repositories r ON pr.repo_id = r.id
+                WHERE LOWER(r.name) = LOWER(?);
+                """,
+                (repo_name,),
+            )
+            return {
+                int(row["pr_number"]): (str(row["state"]), str(row["updated_at"]))
+                for row in cursor.fetchall()
+            }
         finally:
             conn.close()
 
@@ -228,7 +421,10 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id FROM repositories WHERE name = ?;", (repo_name,))
+            cursor.execute(
+                "SELECT id FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (repo_name,),
+            )
             repo_row = cursor.fetchone()
             if not repo_row:
                 raise ValueError(f"Repository not registered: {repo_name}")
@@ -284,7 +480,7 @@ class ReviewDatabase:
                 SELECT pr.*, r.name as repo_name
                 FROM pull_requests pr
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ?;
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ?;
                 """,
                 (repo_name, pr_number),
             )
@@ -331,6 +527,7 @@ class ReviewDatabase:
         diff_followup_status: DiffFollowUpStatus,
         created_at: datetime,
         updated_at: datetime,
+        preserve_followup: bool = False,
     ) -> int:
         """Insert or replace a review comment record."""
         now = datetime.now(timezone.utc).isoformat()
@@ -341,7 +538,7 @@ class ReviewDatabase:
                 """
                 SELECT pr.id FROM pull_requests pr
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ?;
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ?;
                 """,
                 (repo_name, pr_number),
             )
@@ -352,8 +549,15 @@ class ReviewDatabase:
                 )
             pr_id = pr_row["id"]
 
+            followup_update_sql = (
+                ""
+                if preserve_followup
+                else """
+                    has_diff_followup = excluded.has_diff_followup,
+                    diff_followup_status = excluded.diff_followup_status,"""
+            )
             cursor.execute(
-                """
+                f"""
                 INSERT INTO review_comments (
                     pr_id, comment_node_id, author_login, author_association,
                     body, path, line, original_line, start_line, side, diff_hunk,
@@ -363,9 +567,7 @@ class ReviewDatabase:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(comment_node_id) DO UPDATE SET
                     body = excluded.body,
-                    line = excluded.line,
-                    has_diff_followup = excluded.has_diff_followup,
-                    diff_followup_status = excluded.diff_followup_status,
+                    line = excluded.line,{followup_update_sql}
                     updated_at = excluded.updated_at,
                     indexed_at = excluded.indexed_at
                 RETURNING id;
@@ -411,7 +613,7 @@ class ReviewDatabase:
                 FROM review_comments rc
                 JOIN pull_requests pr ON rc.pr_id = pr.id
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ?
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ?
                 ORDER BY rc.created_at ASC;
                 """,
                 (repo_name, pr_number),
@@ -446,7 +648,7 @@ class ReviewDatabase:
                 params.append(sanitized)
 
             if repo:
-                clauses.append("r.name = ?")
+                clauses.append("LOWER(r.name) = LOWER(?)")
                 params.append(repo)
             if language:
                 clauses.append("rc.language = ?")
@@ -485,64 +687,208 @@ class ReviewDatabase:
         languages: list[SupportedLanguage],
         identifiers: list[str] | None = None,
         limit: int = 15,
+        weights: RetrievalWeightsConfig | None = None,
     ) -> list[ReviewCommentRecord]:
-        """Retrieve and rank historical comments matching touched files, languages, and identifiers."""
-        # Build candidate search pool across touched files and identifiers
-        query_parts: list[str] = []
-        for f in touched_files:
-            query_parts.append(Path(f).stem)
+        """Retrieve and rank historical comments using stratified FTS5 BM25 pools and domain weighting."""
+        w = weights or RetrievalWeightsConfig()
+        query_parts: list[str] = [Path(f).stem for f in touched_files]
         if identifiers:
-            query_parts.extend(identifiers[:10])
+            query_parts.extend(identifiers[:15])
 
-        search_query = " ".join(query_parts) if query_parts else "review"
-        candidates = self.search_review_comments(query=search_query, limit=50)
+        fts_query = sanitize_fts_query(
+            " ".join(query_parts),
+            operator="OR",
+            filter_boilerplate=True,
+            max_tokens=30,
+        )
 
-        # Also pull exact path matches directly even if FTS didn't hit
+        # Map comment_id -> (record, bm25_rank, cand_domain, cand_base_weight)
+        candidate_map: dict[
+            int, tuple[ReviewCommentRecord, float, RepoDomain, float]
+        ] = {}
+
+        def _merge_rows(rows: list[sqlite3.Row], has_bm25: bool) -> None:
+            for r in rows:
+                rec = self._row_to_comment_record(r)
+                bm25_val = float(r["bm25_rank"]) if has_bm25 else 0.0
+                cand_domain = RepoDomain(str(r["repo_domain"]))
+                cand_weight = float(r["repo_base_weight"])
+                existing = candidate_map.get(rec.id)
+                if existing is None or bm25_val < existing[1]:
+                    candidate_map[rec.id] = (rec, bm25_val, cand_domain, cand_weight)
+
         conn = self.get_connection()
         try:
+            has_v2 = self._has_v2_repo_columns(conn)
             cursor = conn.cursor()
+
+            target_domain: RepoDomain | None = None
+            if has_v2:
+                cursor.execute(
+                    "SELECT domain FROM repositories WHERE LOWER(name) = LOWER(?);",
+                    (target_repo,),
+                )
+                t_row = cursor.fetchone()
+                if t_row is not None:
+                    target_domain = RepoDomain(str(t_row["domain"]))
+
+            repo_meta_cols = (
+                "r.domain AS repo_domain, r.base_weight AS repo_base_weight"
+                if has_v2
+                else "'chem' AS repo_domain, 1.0 AS repo_base_weight"
+            )
+
+            if fts_query != '""':
+                fts_base = f"""
+                    SELECT rc.*, r.name AS repo_name, {repo_meta_cols},
+                           pr.pr_number, bm25(comments_fts) AS bm25_rank
+                    FROM comments_fts
+                    JOIN review_comments rc ON rc.id = comments_fts.rowid
+                    JOIN pull_requests pr ON rc.pr_id = pr.id
+                    JOIN repositories r ON pr.repo_id = r.id
+                    WHERE comments_fts MATCH ? AND
+                """
+                # Pool A: target repo (guaranteed non-starvation)
+                cursor.execute(
+                    f"{fts_base} LOWER(r.name) = LOWER(?) ORDER BY bm25_rank ASC LIMIT 25;",
+                    (fts_query, target_repo),
+                )
+                _merge_rows(cursor.fetchall(), has_bm25=True)
+
+                # Pool B: same domain (different repo)
+                if has_v2 and target_domain is not None:
+                    cursor.execute(
+                        f"{fts_base} r.domain = ? AND LOWER(r.name) != LOWER(?) ORDER BY bm25_rank ASC LIMIT 25;",
+                        (fts_query, target_domain.value, target_repo),
+                    )
+                    _merge_rows(cursor.fetchall(), has_bm25=True)
+
+                    # Pool C: cross-domain ecosystem
+                    cursor.execute(
+                        f"{fts_base} r.domain != ? AND LOWER(r.name) != LOWER(?) ORDER BY bm25_rank ASC LIMIT 25;",
+                        (fts_query, target_domain.value, target_repo),
+                    )
+                    _merge_rows(cursor.fetchall(), has_bm25=True)
+                else:
+                    # Pool C fallback when target repo/domain is unknown or DB is v1
+                    cursor.execute(
+                        f"{fts_base} LOWER(r.name) != LOWER(?) ORDER BY bm25_rank ASC LIMIT 25;",
+                        (fts_query, target_repo),
+                    )
+                    _merge_rows(cursor.fetchall(), has_bm25=True)
+
+            # Stratified exact-path pools (even if FTS didn't match or was empty)
             if touched_files:
                 placeholders = ",".join("?" for _ in touched_files)
-                sql = f"""
-                    SELECT rc.*, r.name as repo_name, pr.pr_number
+                path_base = f"""
+                    SELECT rc.*, r.name AS repo_name, {repo_meta_cols}, pr.pr_number
                     FROM review_comments rc
                     JOIN pull_requests pr ON rc.pr_id = pr.id
                     JOIN repositories r ON pr.repo_id = r.id
-                    WHERE rc.path IN ({placeholders})
-                    ORDER BY rc.criticality DESC
-                    LIMIT 25;
+                    WHERE rc.path IN ({placeholders}) AND
                 """
-                cursor.execute(sql, touched_files)
-                for r in cursor.fetchall():
-                    rec = self._row_to_comment_record(r)
-                    if not any(c.id == rec.id for c in candidates):
-                        candidates.append(rec)
+                cursor.execute(
+                    f"{path_base} LOWER(r.name) = LOWER(?) ORDER BY rc.criticality DESC LIMIT 15;",
+                    [*touched_files, target_repo],
+                )
+                _merge_rows(cursor.fetchall(), has_bm25=False)
+
+                cursor.execute(
+                    f"{path_base} LOWER(r.name) != LOWER(?) ORDER BY rc.criticality DESC LIMIT 10;",
+                    [*touched_files, target_repo],
+                )
+                _merge_rows(cursor.fetchall(), has_bm25=False)
         finally:
             conn.close()
 
-        # Score candidates
+        # Score candidates with per-file language detection and domain weighting
+        from ufs_chem_pr_review_mcp.ingest.classifier import detect_language
+
         scored: list[ReviewCommentRecord] = []
         primary_lang = languages[0] if languages else SupportedLanguage.UNKNOWN
+        file_langs = [
+            (
+                tf,
+                detected
+                if (detected := detect_language(tf)) != SupportedLanguage.UNKNOWN
+                else primary_lang,
+            )
+            for tf in touched_files
+        ]
 
-        for cand in candidates:
-            best_score = 0.0
-            for tf in touched_files:
-                s = compute_match_score(
+        for cand, bm25_val, cand_domain, cand_weight in candidate_map.values():
+            same_repo = cand.repo_name.lower() == target_repo.lower()
+            dom_mult = compute_domain_multiplier(
+                target_repo=target_repo,
+                cand_repo=cand.repo_name,
+                target_domain=target_domain,
+                cand_domain=cand_domain,
+                weights=w,
+            )
+            if file_langs:
+                best_score = max(
+                    compute_match_score(
+                        comment_path=cand.path,
+                        diff_path=tf,
+                        comment_lang=cand.language,
+                        diff_lang=tf_lang,
+                        has_diff_followup=cand.has_diff_followup,
+                        criticality=cand.criticality,
+                        bm25_rank=bm25_val,
+                        same_repo=same_repo,
+                        domain_multiplier=dom_mult,
+                        category=cand.category,
+                        repo_base_weight=cand_weight,
+                        weights=w,
+                    )
+                    for tf, tf_lang in file_langs
+                )
+            else:
+                best_score = compute_match_score(
                     comment_path=cand.path,
-                    diff_path=tf,
+                    diff_path="",
                     comment_lang=cand.language,
                     diff_lang=primary_lang,
                     has_diff_followup=cand.has_diff_followup,
                     criticality=cand.criticality,
+                    bm25_rank=bm25_val,
+                    same_repo=same_repo,
+                    domain_multiplier=dom_mult,
+                    category=cand.category,
+                    repo_base_weight=cand_weight,
+                    weights=w,
                 )
-                if s > best_score:
-                    best_score = s
 
-            # Model is frozen, so create updated instance
             scored.append(cand.model_copy(update={"match_score": best_score}))
 
         scored.sort(key=lambda x: x.match_score or 0.0, reverse=True)
-        return scored[:limit]
+
+        # Enforce per-repo diversity cap on non-target repositories
+        max_per_non_target = max(2, int(limit * w.max_non_target_repo_fraction))
+        selected: list[ReviewCommentRecord] = []
+        deferred: list[ReviewCommentRecord] = []
+        non_target_counts: dict[str, int] = {}
+
+        for item in scored:
+            repo_key = item.repo_name.lower()
+            if repo_key == target_repo.lower():
+                selected.append(item)
+            else:
+                count = non_target_counts.get(repo_key, 0)
+                if count < max_per_non_target:
+                    non_target_counts[repo_key] = count + 1
+                    selected.append(item)
+                else:
+                    deferred.append(item)
+            if len(selected) >= limit:
+                return selected[:limit]
+
+        # Backfill remaining slots from deferred candidates if capped pass was short
+        for item in deferred:
+            selected.append(item)
+            if len(selected) >= limit:
+                break
+        return selected[:limit]
 
     def get_repo_stats(self, repo_name: str) -> dict[str, Any]:
         """Aggregate summary review metrics for a repository."""
@@ -558,7 +904,7 @@ class ReviewDatabase:
                 FROM repositories r
                 LEFT JOIN pull_requests pr ON pr.repo_id = r.id
                 LEFT JOIN review_comments rc ON rc.pr_id = pr.id
-                WHERE r.name = ?;
+                WHERE LOWER(r.name) = LOWER(?);
                 """,
                 (repo_name,),
             )
@@ -585,7 +931,7 @@ class ReviewDatabase:
                 FROM review_comments rc
                 JOIN pull_requests pr ON rc.pr_id = pr.id
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ?
+                WHERE LOWER(r.name) = LOWER(?)
                 GROUP BY rc.author_login
                 ORDER BY cnt DESC
                 LIMIT 5;
@@ -652,7 +998,10 @@ class ReviewDatabase:
         conn = self.get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id FROM repositories WHERE name = ?;", (repo_name,))
+            cursor.execute(
+                "SELECT id FROM repositories WHERE LOWER(name) = LOWER(?);",
+                (repo_name,),
+            )
             repo_row = cursor.fetchone()
             now = datetime.now(timezone.utc).isoformat()
             if not repo_row:
@@ -803,7 +1152,7 @@ class ReviewDatabase:
                 FROM review_comments rc
                 JOIN pull_requests pr ON rc.pr_id = pr.id
                 JOIN repositories r ON pr.repo_id = r.id
-                WHERE r.name = ? AND pr.pr_number = ? AND rc.comment_node_id LIKE 'local-review:%';
+                WHERE LOWER(r.name) = LOWER(?) AND pr.pr_number = ? AND rc.comment_node_id LIKE 'local-review:%';
                 """,
                 (repo_name, pr_number),
             )

@@ -83,7 +83,7 @@ Keep your default `gh auth login` session read-only for normal browsing and MCP 
 
 ```bash
 # Recommended: store a write-scoped PAT in a chmod 600 file (keeps the token out of shell history)
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" gh api \
+gh api \
   repos/<owner>/<repo>/pulls/<pr_number>/reviews \
   --method POST \
   --input reviews/catchem-123/review_payload.json
@@ -119,7 +119,7 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" gh api \
 - **Force-pushes / stale `commit_id`**: `review_payload.json` pins the exact `commit_id` reviewed. If the PR author pushes new commits or force-pushes before you stage, GitHub may reject comments whose diff lines shifted (`HTTP 422`). Re-run the review against the new head commit.
 - **Out-of-diff findings & anchoring**: GitHub rejects inline comments on lines outside the PR diff (`HTTP 422: Line could not be resolved`). When `diff_text` is provided to `record_review_comments`, file-level and out-of-diff findings are automatically anchored to the first valid right-side diff line (with `suggestion` fences demoted to plain code blocks) so staging succeeds cleanly.
 - **Self-authored PRs**: GitHub does not allow `APPROVE` or `REQUEST_CHANGES` on your own pull request — select **Comment** if you are reviewing your own PR.
-- **Never commit tokens or scratch outputs**: Keep write-scoped PATs outside the repository (e.g., `~/.config/gh/pr_write_token` with `chmod 600`) and avoid committing local `reviews/` scratch files.
+- **Never commit tokens or scratch outputs**: Keep write-scoped PATs outside the repository (with `chmod 600`) and avoid committing local `reviews/` scratch files.
 
 ---
 

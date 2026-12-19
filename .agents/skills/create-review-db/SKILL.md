@@ -33,8 +33,8 @@ Create a brand-new external SQLite PR review database from scratch and populate 
    ```
    - If `gh` is unauthenticated, verify `UFS_PR_REVIEW_GITHUB_TOKEN` or `GITHUB_TOKEN` is exported. If neither is available, stop and ask the user to run `gh auth login` or export a read-only GitHub token.
 2. Review `config/repositories.yaml` and confirm scope:
-   - **Full backfill**: All enabled repositories in `config/repositories.yaml` (note GitHub API rate limits: 5,000 req/hr authenticated).
-   - **Scoped build (optional)**: Pass `--repo <owner/repo>`, `--retention-days <days>`, or `--max-records <records>` if the user wants a faster or smaller initial database.
+   - **Default core build**: Only `enabled: true` (`tier: core`) UFS-Chem repositories are synced by default. `ufs-weather-model` and other `enabled: false` opt-in groups are **never** synced unless explicitly requested via `--with-group <name>`, `--group <name>`, `--tier <tier>`, `--repo <owner/repo>`, or `--include-disabled`.
+   - **Scoped / opt-in build (optional)**: Pass `--with-group ufs-weather-model` (or `--group ufs-weather-model`), `--max-prs <N>`, `--retention-days <days>`, or `--max-records <records>`. Follow-up diff tracking is automatically off for `adjacent`/`ecosystem` repos to keep API usage low (~200–250 REST calls for a full-history backfill of the 7 curated UFS-WM repos).
 
 ### Step 3: Initialize & Populate Database (`--create-db`)
 Run the synchronizer with the explicit `--create-db` opt-in flag:
@@ -43,7 +43,9 @@ uv run ufs-chem-pr-review-sync \
   --create-db \
   --db "<target_path>" \
   --config config/repositories.yaml \
+  [--with-group ufs-weather-model | --group ufs-weather-model] \
   [--repo <repo_name>] \
+  [--max-prs <N>] \
   [--retention-days <days>] \
   [--max-records <records>] \
   --log-level INFO

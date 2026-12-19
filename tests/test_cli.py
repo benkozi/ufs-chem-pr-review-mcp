@@ -5,7 +5,9 @@ from typing import Any
 
 import pytest
 
-from ufs_chem_pr_review_mcp.cli.sync import main
+from ufs_chem_pr_review_mcp.cli.sync import main, select_repositories
+from ufs_chem_pr_review_mcp.config import RepoConfig
+from ufs_chem_pr_review_mcp.models.common import RepoDomain, RepoTier
 
 
 def test_cli_help(capsys: pytest.CaptureFixture[str]) -> None:
@@ -291,3 +293,193 @@ def test_cli_rejects_directory_db_path(tmp_path: Path, single_repo_cfg: Path) ->
             ]
         )
     assert exc_info.value.code == 1
+
+
+def test_select_repositories_opt_in_guardrail() -> None:
+    repos = [
+        RepoConfig(
+            name="ufs-community/CATChem",
+            url="https://github.com/ufs-community/CATChem",
+            enabled=True,
+            domain=RepoDomain.CHEM,
+            tier=RepoTier.CORE,
+        ),
+        RepoConfig(
+            name="ufs-community/ufs-weather-model",
+            url="https://github.com/ufs-community/ufs-weather-model",
+            enabled=False,
+            domain=RepoDomain.COUPLING,
+            tier=RepoTier.ECOSYSTEM,
+            group="ufs-weather-model",
+        ),
+        RepoConfig(
+            name="NOAA-EMC/AQM",
+            url="https://github.com/NOAA-EMC/AQM",
+            enabled=False,
+            domain=RepoDomain.CHEM,
+            tier=RepoTier.ADJACENT,
+            group="ufs-weather-model",
+        ),
+    ]
+
+    assert [r.name for r in select_repositories(repos)] == ["ufs-community/CATChem"]
+    assert [
+        r.name for r in select_repositories(repos, with_groups=["ufs-weather-model"])
+    ] == [
+        "ufs-community/CATChem",
+        "ufs-community/ufs-weather-model",
+        "NOAA-EMC/AQM",
+    ]
+    assert [
+        r.name for r in select_repositories(repos, groups=["ufs-weather-model"])
+    ] == [
+        "ufs-community/ufs-weather-model",
+        "NOAA-EMC/AQM",
+    ]
+    assert [r.name for r in select_repositories(repos, repos=["noaa-emc/aqm"])] == [
+        "NOAA-EMC/AQM"
+    ]
+    assert [r.name for r in select_repositories(repos, tiers=["ecosystem"])] == [
+        "ufs-community/ufs-weather-model"
+    ]
+    assert len(select_repositories(repos, include_disabled=True)) == 3
+    assert select_repositories(repos, groups=["nonexistent-group"]) == []
+
+    # Empty --with-group "" alongside --repo must NOT match ungrouped disabled repos
+    repos_with_ungrouped = [
+        *repos,
+        RepoConfig(
+            name="test/ungrouped-disabled",
+            url="https://github.com/test/ungrouped-disabled",
+            enabled=False,
+            group=None,
+        ),
+    ]
+    selected_empty_group = select_repositories(
+        repos_with_ungrouped,
+        repos=["ufs-community/CATChem"],
+        with_groups=[""],
+    )
+    assert [r.name for r in selected_empty_group] == ["ufs-community/CATChem"]
+
+
+def test_cli_group_and_followup_diff_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "cli_group.sqlite3"
+    cfg_file = tmp_path / "repos.yaml"
+    cfg_file.write_text(
+        """
+repositories:
+  - name: ufs-community/CATChem
+    url: https://github.com/ufs-community/CATChem
+    enabled: true
+    domain: chem
+    tier: core
+  - name: ufs-community/ufs-weather-model
+    url: https://github.com/ufs-community/ufs-weather-model
+    enabled: false
+    domain: coupling
+    tier: ecosystem
+    group: ufs-weather-model
+""",
+        encoding="utf-8",
+    )
+
+    calls: list[dict[str, Any]] = []
+
+    def mock_sync(*args: Any, **kwargs: Any) -> int:
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr("ufs_chem_pr_review_mcp.cli.sync.sync_repository", mock_sync)
+
+    assert (
+        main(
+            [
+                "--config",
+                str(cfg_file),
+                "--db",
+                str(db_file),
+                "--create-db",
+                "--token",
+                "mock_token",
+                "--skip-followup-diffs",
+            ]
+        )
+        == 0
+    )
+    assert [c["repo_name"] for c in calls] == ["ufs-community/CATChem"]
+    assert calls[0]["skip_followup_diffs"] is True
+
+    calls.clear()
+    assert (
+        main(
+            [
+                "--config",
+                str(cfg_file),
+                "--db",
+                str(db_file),
+                "--token",
+                "mock_token",
+                "--group",
+                "ufs-weather-model",
+                "--with-followup-diffs",
+                "--max-prs",
+                "25",
+                "--request-delay",
+                "0.0",
+                "--rate-limit-reserve",
+                "400",
+                "--max-requests-per-hour",
+                "400",
+                "--fail-on-rate-limit",
+            ]
+        )
+        == 0
+    )
+    assert [c["repo_name"] for c in calls] == ["ufs-community/ufs-weather-model"]
+    assert calls[0]["skip_followup_diffs"] is False
+    assert calls[0]["max_prs"] == 25
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        ["--max-prs", "0"],
+        ["--max-prs", "-1"],
+        ["--max-requests-per-hour", "0"],
+        ["--request-delay", "-0.5"],
+        ["--rate-limit-reserve", "-10"],
+    ],
+)
+def test_cli_rejects_invalid_numeric_flags(bad_args: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(bad_args)
+    assert exc_info.value.code == 2
+
+
+def test_cli_fail_on_rate_limit_exits_nonzero(
+    tmp_path: Path, single_repo_cfg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ufs_chem_pr_review_mcp.ingest.client import GitHubRateLimitError
+
+    db_file = tmp_path / "rl.sqlite3"
+
+    def mock_rl(*args: Any, **kwargs: Any) -> int:
+        raise GitHubRateLimitError("Rate limit exhausted")
+
+    monkeypatch.setattr("ufs_chem_pr_review_mcp.cli.sync.sync_repository", mock_rl)
+    ret = main(
+        [
+            "--config",
+            str(single_repo_cfg),
+            "--db",
+            str(db_file),
+            "--create-db",
+            "--token",
+            "mock_token",
+            "--fail-on-rate-limit",
+        ]
+    )
+    assert ret == 1

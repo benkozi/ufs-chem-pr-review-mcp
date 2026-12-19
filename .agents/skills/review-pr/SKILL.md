@@ -54,12 +54,12 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
          FROM review_comments c
          JOIN pull_requests p ON c.pr_id = p.id
          JOIN repositories r ON p.repo_id = r.id
-         WHERE r.name = ?
+         WHERE LOWER(r.name) = LOWER(?)
      ''', ('${TARGET_REPO}',)).fetchone()
      print(row[0] if row and row[0] else 'NONE')
      "
      ```
-3. **Target-Repo-Only Scraping Policy (when external DB is writable)**: Because an external review database may already hold substantial cross-repository history, **never** scrape all configured repositories during `review-pr` (only run a full multi-repo scrape when the user explicitly requests syncing all repositories) and **never** pass `--create-db`.
+3. **Target-Repo-Only Scraping Policy (when external DB is writable)**: Because an external review database may already hold substantial cross-repository history, **never** scrape all configured repositories during `review-pr` (only run a full multi-repo scrape when the user explicitly requests syncing all repositories) and **never** pass `--create-db`. If `UFS_PR_REVIEW_DB_PATH` resides inside a live cloud-synced folder (Dropbox, Google Drive, OneDrive), avoid writing directly to it during `review-pr` (sync a local copy separately via `refresh-review-db` instead).
    - If the timestamp for `<target_repo>` is older than 24 hours, or if `<target_repo>` has not been indexed yet, run an incremental sync scoped strictly to the target repository:
      ```bash
      uv run ufs-chem-pr-review-sync --repo <target_repo>
@@ -68,7 +68,9 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
    *Live PR diffs and existing comments bypass local cache and are always fetched fresh from GitHub in Phase 2.*
 
 ### Phase 1: Input Validation & Path Preparation
-1. Validate target output file path (e.g. `reviews/pr-123.md`).
+1. Validate target output path. **Immutable Per-Cycle Subdirectory Rule (Never Overwrite In Place)**:
+   - When given a directory (e.g., `reviews/pr-123/` or a tasking folder), always create a fresh, dedicated cycle subdirectory — e.g., `<target_dir>/YYYYMMDD-HHMM-r<N>/` (incrementing `r1`, `r2`, `r3`...) — and write `review.md` inside it so `record_review_comments` writes that cycle's `review_payload.json` and `review_payload_body.md` alongside it without ever overwriting a prior round's artifacts.
+   - If given an explicit file path whose file or sibling `review_payload.json` already exists, do **not** overwrite it in place; place the new cycle inside a fresh `<parent>/YYYYMMDD-HHMM-r<N>/` subdirectory instead.
 2. Ensure parent directories exist:
    ```python
    from pathlib import Path
@@ -175,7 +177,7 @@ For in-depth analysis beyond the PR diff hunks (e.g., verifying whole-file conte
      - **Common UFS-Chem Repositories & Dependencies**:
        - `ufs-community/CATChem`: CCPP Atmospheric Chemistry suite; couples to host models and emission components.
        - `ufs-community/CECE`: Chemistry Emission & Chemical Evolution; couples to CATChem chemistry drivers and input data readers.
-       - `noaa-emc/HELM`: High-resolution Emission and Loss Modeling; feeds gridded emissions data into CECE/CATChem.
+       - `NOAA-EMC/HELM`: High-resolution Emission and Loss Modeling; feeds gridded emissions data into CECE/CATChem.
        - `ufs-community/ufs-chem-container`: Container definitions and submodule integration tests.
        - `ufs-community/ufs-ci-tools`: Reusable GitHub Actions workflows, utility scripts, and automation templates for the UFS community.
        - Coupled host models & workflows: `ufs-weather-model`, `ufs-srw-app`, or `AQM`.
@@ -247,10 +249,11 @@ Review large PRs in logical chunks (**Security/Safety → Correctness/Physics �
    - Confirm dynamic allocations have `stat=rc, errmsg=msg`.
 4. **Systematic 6-Pillar Checklist** *(from `github/awesome-copilot` `code-review-generic.instructions.md`)*:
    - **Clean Code & Error Handling**: Single Responsibility Principle, DRY (no copy-pasted logic across modules/tests), shallow nesting, fail-fast input validation, meaningful exception/error messages, and zero silent failures or swallowed exceptions.
+   - **Stateful & Incremental Pipeline Invariants** *(for DB writers, caches, watermarks, and incremental syncers)*: Trace multi-run state transitions, not just single-run happy paths — verify crash/retry safety (interruption between metadata and child writes), start-vs-end watermark timestamps (so records created during a run are not missed on the next `since=` fetch), upsert clobbering (`ON CONFLICT DO UPDATE` must not overwrite richer prior fields with skipped/default values), and fail-fast error/exit-code propagation.
    - **Testing Quality**: Critical paths and new branches must have tests with descriptive names, Arrange-Act-Assert structure, specific assertions, and boundary/edge-case coverage (e.g., antimeridian seams, pole bounds, empty/invalid inputs).
    - **Performance & Resource Management**: Proper cleanup of handles/files/descriptors (e.g., NetCDF/AMIO/ESMF handles on all return paths), appropriate algorithmic complexity, and caching keys that canonicalize equivalent inputs.
    - **Architecture & Coupling**: Clear separation of concerns, consistent patterns across the codebase, and proper dependency direction.
-   - **Security & Input Hygiene**: No hardcoded credentials/tokens or unvalidated external paths/inputs.
+   - **Security, PII & Input Hygiene**: Check both new diff hunks and pre-existing lines in touched files for hardcoded credentials/tokens, PII (personal emails, phone numbers, internal hostnames), personal local paths (`/Users/<name>`, `/home/<name>`, Dropbox/Google Drive/OneDrive paths, private token file paths like `~/.config/gh/...`), or unvalidated external paths/inputs.
    - **Documentation & Breaking Changes**: Public APIs, YAML/namelist config keys, and breaking behavior changes documented accurately; recognize well-written code and strong design choices in the summary.
 5. **Historical Precedents & Guidelines (MCP Server)**:
    - For deeper review precedent search, call `search_review_history` on MCP server `ufs-chem-pr-review`.
@@ -260,8 +263,8 @@ Review large PRs in logical chunks (**Security/Safety → Correctness/Physics �
 7. **Scratch Space & Dependent Application Cross-Analysis**:
    - If checked out locally in scratch space (Phase 2b), search caller sites across the whole repository (`rg "subroutine_or_symbol"`) to verify whether modified subroutine interfaces, Fortran `intent`, or parameter types broke un-diffed callers.
    - Check dependent applications in the scratch space for breaking interface changes, NUOPC coupling contract mismatches, or namelist incompatibilities.
-8. **Optional Fresh-Eyes Subagent Pass (Large PRs, when Superpowers is installed)**:
-   - If the `superpowers` plugin's `requesting-code-review` skill is available and the PR is large or cross-cutting, optionally delegate a fresh-eyes spec-then-quality pass to an isolated subagent using its `requesting-code-review` pattern (passing the pinned `base_sha..head_sha` diff/checkout and PR requirements without session history), then deduplicate and fold any verified findings into the standard `review-pr` report (Sections 4–6) and `record_review_comments` pipeline. If `superpowers` is not installed, skip this optional pass and complete Phase 4 inline.
+8. **Fresh-Eyes Subagent Pass (Self-Reviews & Large/Stateful PRs)**:
+   - When reviewing a PR authored in the **same conversation** (to eliminate author blindness) or a large/stateful PR, delegate an adversarial fresh-eyes pass to an isolated read-only subagent (`research` — or `superpowers` `requesting-code-review` if installed), passing **only** the pinned `base_sha..head_sha` diff and PR requirements with zero prior session history. Deduplicate and fold verified findings into Sections 4–6 and `record_review_comments`. For small external PRs with no prior session context, complete Phase 4 inline.
 
 ### Phase 5: Severity Prioritization & Atomic Finding Decomposition
 1. Categorize every finding into standard severity tiers:

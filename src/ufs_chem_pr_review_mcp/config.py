@@ -6,6 +6,63 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ufs_chem_pr_review_mcp.models.common import RepoDomain, RepoTier
+
+
+class RetrievalWeightsConfig(BaseModel):
+    """Tunable retrieval scoring and diversity weights loaded from repositories.yaml."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    same_repo_multiplier: float = Field(
+        default=1.25,
+        ge=0.0,
+        le=5.0,
+        description="Score multiplier for historical comments from the exact target repository",
+    )
+    same_domain_multiplier: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=5.0,
+        description="Score multiplier for comments from another repository in the same domain",
+    )
+    adjacent_domain_multiplier: float = Field(
+        default=0.75,
+        ge=0.0,
+        le=5.0,
+        description="Score multiplier for comments from an adjacent domain (e.g. chem <-> atmosphere/coupling)",
+    )
+    distant_domain_multiplier: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=5.0,
+        description="Score multiplier for comments from a distant domain (e.g. chem <-> ocean/waves/land)",
+    )
+    cross_cutting_floor: float = Field(
+        default=0.75,
+        ge=0.0,
+        le=5.0,
+        description="Minimum multiplier floor for portable engineering categories (ESMF/NUOPC, HPC, CMake, CI)",
+    )
+    same_repo_exact_path_bonus: float = Field(
+        default=50.0,
+        ge=0.0,
+        le=200.0,
+        description="Additive score bonus when a comment matches the exact file path in the same repository",
+    )
+    cross_repo_exact_path_bonus: float = Field(
+        default=15.0,
+        ge=0.0,
+        le=200.0,
+        description="Additive score bonus when a comment matches the exact file path in a different repository",
+    )
+    max_non_target_repo_fraction: float = Field(
+        default=0.34,
+        gt=0.0,
+        le=1.0,
+        description="Maximum fraction of final returned results any single non-target repository may occupy",
+    )
+
 
 class RepoConfig(BaseModel):
     """Configuration for a monitored GitHub repository."""
@@ -20,7 +77,29 @@ class RepoConfig(BaseModel):
         default="main", description="Default branch to evaluate"
     )
     enabled: bool = Field(
-        default=True, description="Whether to include in sync and retrieval"
+        default=True,
+        description=(
+            "Whether to include in default sync runs; if false, skipped unless "
+            "explicitly opted in via --group, --with-group, --tier, --repo, or --include-disabled"
+        ),
+    )
+    domain: RepoDomain = Field(
+        default=RepoDomain.CHEM,
+        description="Primary scientific or engineering domain for retrieval weighting",
+    )
+    tier: RepoTier = Field(
+        default=RepoTier.CORE,
+        description="Sync priority tier (core, adjacent, ecosystem)",
+    )
+    group: str | None = Field(
+        default=None,
+        description="Optional opt-in repository group identifier (e.g. 'ufs-weather-model')",
+    )
+    weight: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=2.0,
+        description="Base repository relevance multiplier during cross-repo precedent retrieval",
     )
 
 
@@ -29,8 +108,12 @@ class RepositoriesFile(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    retrieval: RetrievalWeightsConfig = Field(
+        default_factory=RetrievalWeightsConfig,
+        description="Optional retrieval weighting and diversity parameters",
+    )
     repositories: list[RepoConfig] = Field(
-        description="List of configured UFS-Chem repositories"
+        description="List of configured UFS-Chem and opt-in UFS ecosystem repositories"
     )
 
 

@@ -1,26 +1,131 @@
 ---
+# Retrieval weighting and cross-repo diversity tuning parameters.
+# Edits to this block take effect live on the next evaluate_pr / evaluate_diff
+# call (no MCP server restart or database re-sync required).
+retrieval:
+  # Multiplier for historical comments from the exact target repository (range: 0.0-5.0).
+  # Raise to prioritize same-repo precedents more strongly.
+  same_repo_multiplier: 1.25
+  # Multiplier for comments from a different repository in the same domain (range: 0.0-5.0).
+  same_domain_multiplier: 1.0
+  # Multiplier for comments from an adjacent domain, e.g. chem <-> atmosphere/coupling (range: 0.0-5.0).
+  adjacent_domain_multiplier: 0.75
+  # Multiplier for comments from a distant domain, e.g. chem <-> ocean/waves/land (range: 0.0-5.0).
+  # Lower to further suppress cross-domain leakage.
+  distant_domain_multiplier: 0.35
+  # Minimum multiplier floor for portable engineering categories
+  # (esmf_nuopc, concurrency_hpc, build_packaging, ci_testing; range: 0.0-5.0).
+  cross_cutting_floor: 0.75
+  # Additive score bonus for an exact file-path match in the same repository (range: 0.0-200.0).
+  same_repo_exact_path_bonus: 50.0
+  # Additive score bonus for an exact file-path match in a different repository (range: 0.0-200.0).
+  # Kept lower than same_repo_exact_path_bonus so generic filenames like CMakeLists.txt
+  # from unrelated repositories do not outrank same-repo precedents.
+  cross_repo_exact_path_bonus: 15.0
+  # Maximum fraction of returned context slots any single non-target repository may occupy
+  # (range: 0.0-1.0; e.g. 0.34 caps any single external repo at ~1/3 of results).
+  max_non_target_repo_fraction: 0.34
 repositories:
+  # --- Core UFS-Chem repositories (enabled: true — synced by default) ---
   - name: ufs-community/CATChem
     url: https://github.com/ufs-community/CATChem
     default_branch: develop
     enabled: true
+    domain: chem
+    tier: core
+    weight: 1.0
   - name: ufs-community/CECE
     url: https://github.com/ufs-community/CECE
     default_branch: develop
     enabled: true
+    domain: chem
+    tier: core
+    weight: 1.0
   - name: ufs-community/ufs-chem-container
     url: https://github.com/ufs-community/ufs-chem-container
     default_branch: main
     enabled: true
+    domain: infra
+    tier: core
+    weight: 1.0
   - name: benkozi/ufs-chem-assay
     url: https://github.com/benkozi/ufs-chem-assay
     default_branch: develop
     enabled: true
-  - name: noaa-emc/HELM
-    url: https://github.com/noaa-emc/HELM
-    default_branch: main
+    domain: chem
+    tier: core
+    weight: 1.0
+  - name: NOAA-EMC/HELM
+    url: https://github.com/NOAA-EMC/HELM
+    default_branch: develop
     enabled: true
+    domain: chem
+    tier: core
+    weight: 1.0
   - name: ufs-community/ufs-ci-tools
     url: https://github.com/ufs-community/ufs-ci-tools
     default_branch: develop
     enabled: true
+    domain: infra
+    tier: core
+    weight: 1.0
+
+  # --- Opt-in UFS Weather Model & coupled subrepositories (enabled: false) ---
+  # Skipped by default syncs; opt in via --group ufs-weather-model,
+  # --with-group ufs-weather-model, --tier, --repo, or --include-disabled.
+  - name: ufs-community/ufs-weather-model
+    url: https://github.com/ufs-community/ufs-weather-model
+    default_branch: develop
+    enabled: false
+    domain: coupling
+    tier: ecosystem
+    group: ufs-weather-model
+    weight: 1.0
+  - name: NOAA-EMC/AQM
+    url: https://github.com/NOAA-EMC/AQM
+    default_branch: develop
+    enabled: false
+    domain: chem
+    tier: adjacent
+    group: ufs-weather-model
+    weight: 1.0
+  - name: GEOS-ESM/GOCART
+    url: https://github.com/GEOS-ESM/GOCART
+    default_branch: main
+    enabled: false
+    domain: chem
+    tier: adjacent
+    group: ufs-weather-model
+    weight: 1.0
+  - name: NOAA-EMC/GOCART
+    url: https://github.com/NOAA-EMC/GOCART
+    default_branch: main
+    enabled: false
+    domain: chem
+    tier: adjacent
+    group: ufs-weather-model
+    weight: 1.0
+  - name: NOAA-EMC/ufsatm
+    url: https://github.com/NOAA-EMC/ufsatm
+    default_branch: develop
+    enabled: false
+    domain: atmosphere
+    tier: ecosystem
+    group: ufs-weather-model
+    weight: 1.0
+  - name: ESCOMP/CMEPS
+    url: https://github.com/ESCOMP/CMEPS
+    default_branch: main
+    enabled: false
+    domain: coupling
+    tier: ecosystem
+    group: ufs-weather-model
+    weight: 1.0
+  - name: ufs-community/ccpp-physics
+    url: https://github.com/ufs-community/ccpp-physics
+    default_branch: ufs/dev
+    enabled: false
+    domain: atmosphere
+    tier: ecosystem
+    group: ufs-weather-model
+    weight: 1.0

@@ -710,3 +710,58 @@ async def test_mcp_resolve_pr_stack_tool(
     )
     data = json.loads(res_ok[0][0].text)  # type: ignore[index]
     assert data["root_repo"] == "org/repo"
+
+    # Existing stack_manifest.json refuses overwrite by default
+    (tmp_path / "stack_manifest.json").write_text("{}", encoding="utf-8")
+    res_blocked = await mcp.call_tool(
+        "resolve_pr_stack",
+        {"pr_url": "org/repo#1", "output_dir": str(tmp_path)},
+    )
+    blocked_data = json.loads(res_blocked[0][0].text)  # type: ignore[index]
+    assert "Refusing to overwrite" in blocked_data["error"]
+
+
+@respx.mock
+def test_resolve_pr_stack_refuses_manifest_overwrite_by_default(
+    tmp_path: Path,
+) -> None:
+    base = "https://api.github.com"
+    sha_old = "a" * 40
+    sha_new = "b" * 40
+    respx.get(f"{base}/repos/org/repo/pulls/1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "number": 1,
+                "state": "open",
+                "merged_at": None,
+                "title": "Root",
+                "html_url": "https://github.com/org/repo/pull/1",
+                "user": {"login": "dev"},
+                "base": {"sha": sha_old},
+                "head": {"sha": sha_new},
+                "body": "",
+            },
+        )
+    )
+    respx.get(f"{base}/repos/org/repo/pulls/1/files").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    (tmp_path / "stack_manifest.json").write_text("{}", encoding="utf-8")
+    client = GitHubClient(token="tok")
+    try:
+        with pytest.raises(FileExistsError, match="Refusing to overwrite"):
+            resolve_pr_stack(
+                client=client,
+                pr_url="https://github.com/org/repo/pull/1",
+                output_dir=tmp_path,
+            )
+        manifest = resolve_pr_stack(
+            client=client,
+            pr_url="https://github.com/org/repo/pull/1",
+            output_dir=tmp_path,
+            overwrite=True,
+        )
+        assert manifest.root_repo == "org/repo"
+    finally:
+        client.close()
