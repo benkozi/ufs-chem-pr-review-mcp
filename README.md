@@ -27,7 +27,8 @@ This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.ag
 ## Guides & Documentation
 
 - [**My First MCP-Enabled PR Review (`docs/my-first-mcp-enabled-pr-review.md`)**](docs/my-first-mcp-enabled-pr-review.md) — Step-by-step walkthrough for running your first review, curating findings before posting, staging a pending review with `gh api`, and avoiding common GitHub gotchas.
-- [**Advanced MCP Review Workflows (`docs/advanced-mcp-review.md`)**](docs/advanced-mcp-review.md) — Recursive submodule stack reviews (`--recursive`), automated batch staging & submission (`ufs-chem-pr-review-post`), external historical review database setup (`UFS_PR_REVIEW_DB_PATH` / `ufs-chem-pr-review-sync`), and local cross-component checkouts.
+- [**Advanced MCP Review Workflows (`docs/advanced-mcp-review.md`)**](docs/advanced-mcp-review.md) — Recursive submodule stack reviews (`--recursive`), automated batch staging & submission (`ufs-chem-pr-review-post`), and local cross-component checkouts.
+- [**Historical Review Database Guide (`docs/review-database.md`)**](docs/review-database.md) — Creating and incrementally updating the external SQLite database (`UFS_PR_REVIEW_DB_PATH` / `ufs-chem-pr-review-sync`), opt-in repository groups (`--group ufs-weather-model`), rate-limit controls, and live-reloaded retrieval weights.
 - [**Supported Agent Skills (`docs/skills.md`)**](docs/skills.md) — Full reference for all workspace skills in `.agents/skills/`.
 - [**MCP Server Capabilities (`docs/mcp-server-capabilities.md`)**](docs/mcp-server-capabilities.md) — Full reference for MCP tools, resources, prompts, CLI entrypoints, and `UFS_PR_REVIEW_*` environment variables.
 - [**Developer's Guide (`docs/developer-guide.md`)**](docs/developer-guide.md) — Repository layout, architecture invariants, TDD workflow, and mandatory pre-commit / 100% coverage CI gates.
@@ -53,7 +54,7 @@ cd ufs-chem-pr-review-mcp
 uv sync --all-groups
 ```
 
-By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** with zero database setup required — all deterministic Ponytail audits, UFS-Chem / OMD-Skills domain rules, GitHub PR fetching, guideline resources, and `review_payload.json` generation work out of the box. To optionally attach or build an external historical SQLite database (`UFS_PR_REVIEW_DB_PATH`), see [**`docs/advanced-mcp-review.md`**](docs/advanced-mcp-review.md#3-external-historical-review-database-ufs_pr_review_db_path).
+By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** with zero database setup required — all deterministic Ponytail audits, UFS-Chem / OMD-Skills domain rules, GitHub PR fetching, guideline resources, and `review_payload.json` generation work out of the box. To optionally attach, create, or update an external historical SQLite database (`UFS_PR_REVIEW_DB_PATH`), see [**`docs/review-database.md`**](docs/review-database.md).
 
 ### 3. Configuring Your MCP Client
 

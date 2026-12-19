@@ -130,42 +130,9 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
 
 ## 3. External Historical Review Database (`UFS_PR_REVIEW_DB_PATH`)
 
-By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** without creating any SQLite files. To enable historical review precedent search (`search_review_history`, `get_repo_review_stats`, and FTS5 precedent matching in `evaluate_pr` / `evaluate_diff`), attach an external SQLite database via `UFS_PR_REVIEW_DB_PATH`:
+By default, `ufs-chem-pr-review-mcp` runs in **DB-less mode** without creating any SQLite files. To enable historical review precedent search (`search_review_history`, `get_repo_review_stats`, and stratified FTS5 `bm25()` precedent matching in `evaluate_pr` / `evaluate_diff`), attach an external SQLite database via `UFS_PR_REVIEW_DB_PATH`.
 
-- **Obtain an existing copy**: [Open an issue](https://github.com/benkozi/ufs-chem-pr-review-mcp/issues/new) on this repository to request a snapshot.
-- **Create from scratch** *(explicit opt-in only — `ufs-chem-pr-review-sync` never creates a DB unless `--create-db` is passed)*:
-  ```bash
-  # Explicitly create a new database outside the Git repo
-  uv run ufs-chem-pr-review-sync \
-    --create-db \
-    --db ~/ufs-chem-data/ufs_chem_reviews.sqlite3 \
-    --config config/repositories.yaml
-
-  # Incrementally refresh an existing database configured via UFS_PR_REVIEW_DB_PATH
-  export UFS_PR_REVIEW_DB_PATH=~/ufs-chem-data/ufs_chem_reviews.sqlite3
-  uv run ufs-chem-pr-review-sync --config config/repositories.yaml
-
-  # Sync a single repository with optional retention pruning
-  uv run ufs-chem-pr-review-sync \
-    --db ~/ufs-chem-data/ufs_chem_reviews.sqlite3 \
-    --repo ufs-community/CATChem \
-    --retention-days 180 \
-    --max-records 500
-
-  # Opt-in ingestion of ufs-weather-model & curated subrepositories (disabled by default)
-  # Follow-up diffs are automatically disabled for adjacent/ecosystem tiers, and polite
-  # pacing (--request-delay 0.2, --rate-limit-reserve 500) waits for reset rather than exiting.
-  uv run ufs-chem-pr-review-sync --group ufs-weather-model [--max-prs 100] [--max-requests-per-hour 400]
-
-  # Refresh both default enabled core repos AND the ufs-weather-model group together
-  uv run ufs-chem-pr-review-sync --with-group ufs-weather-model
-  ```
-- **Opt-in guardrail & live-reloaded retrieval weighting**:
-  - `ufs-community/ufs-weather-model` and its coupled subrepositories (`NOAA-EMC/AQM`, `GEOS-ESM/GOCART`, `NOAA-EMC/GOCART`, `NOAA-EMC/ufsatm`, `ESCOMP/CMEPS`, `ufs-community/ccpp-physics`) default to `enabled: false` in `config/repositories.yaml` and are **never** queried by default sync runs.
-  - Precedent retrieval uses 3-pool stratified FTS5 `bm25()` queries (target repo, same domain, cross-domain ecosystem), repo-scoped exact-path bonuses, a cross-cutting engineering floor (`esmf_nuopc`, `concurrency_hpc`, `build_packaging`, `ci_testing`), and a per-repo diversity cap to prevent cross-repo leakage.
-  - All global retrieval weights live in the documented `retrieval:` block of `config/repositories.yaml` and **reload live on the next `evaluate_pr` / `evaluate_diff` call without restarting the MCP server**.
-- **Sync hygiene**: Place the SQLite file outside the Git repository and avoid writing directly to a live Dropbox / Google Drive synced folder; copy checkpointed `.sqlite3` snapshots after sync completes.
-- **MCP client wiring**: Add `"UFS_PR_REVIEW_DB_PATH": "/absolute/path/to/ufs_chem_reviews.sqlite3"` to `"env"` in your MCP client config (or mount `-v /path/to/db-dir:/data:ro -e UFS_PR_REVIEW_DB_PATH=/data/ufs_chem_reviews.sqlite3` in Docker).
+See [**`docs/review-database.md`**](review-database.md) for the complete guide to creating (`--create-db`), incrementally refreshing, opting into `ufs-weather-model` (`--group ufs-weather-model`), configuring rate-limit safety, and live-tuning retrieval weights in `config/repositories.yaml`.
 
 ---
 
