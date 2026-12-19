@@ -68,7 +68,9 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
    *Live PR diffs and existing comments bypass local cache and are always fetched fresh from GitHub in Phase 2.*
 
 ### Phase 1: Input Validation & Path Preparation
-1. Validate target output file path (e.g. `reviews/pr-123.md`).
+1. Validate target output path. **Immutable Per-Cycle Subdirectory Rule (Never Overwrite In Place)**:
+   - When given a directory (e.g., `reviews/pr-123/` or a tasking folder), always create a fresh, dedicated cycle subdirectory — e.g., `<target_dir>/YYYYMMDD-HHMM-r<N>/` (incrementing `r1`, `r2`, `r3`...) — and write `review.md` inside it so `record_review_comments` writes that cycle's `review_payload.json` and `review_payload_body.md` alongside it without ever overwriting a prior round's artifacts.
+   - If given an explicit file path whose file or sibling `review_payload.json` already exists, do **not** overwrite it in place; place the new cycle inside a fresh `<parent>/YYYYMMDD-HHMM-r<N>/` subdirectory instead.
 2. Ensure parent directories exist:
    ```python
    from pathlib import Path

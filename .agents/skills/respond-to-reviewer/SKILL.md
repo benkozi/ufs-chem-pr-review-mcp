@@ -91,7 +91,7 @@ Write each reply following these rules:
   > *Note: this response was made by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ [1ba02b8c](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/1ba02b8cf2f05c4edee1dd3e52ab32a70a193437)*
 
 ### Step 5: Write `respond-to-reviewer-payload.json` & Present Drafts (or Post)
-1. **Always write `respond-to-reviewer-payload.json`** (for posterity, inspection, and reproducible posting) to the target output directory (e.g., alongside an existing review directory like `reviews/<repo>-pr-<pr_number>/respond-to-reviewer-payload.json`, or `scratch/reviews/<repo>-pr-<pr_number>/respond-to-reviewer-payload.json` if no output path was given):
+1. **Always write `respond-to-reviewer-payload.json` into a dedicated cycle directory (never overwrite in place)** (for posterity, inspection, and reproducible posting): write into the active cycle subdirectory (e.g., `<target_dir>/YYYYMMDD-HHMM-r<N>/respond-to-reviewer-payload.json`). If `respond-to-reviewer-payload.json` already exists in the target directory, create a new timestamped cycle subdirectory (`YYYYMMDD-HHMM-r<N+1>/`) rather than modifying the existing file in place:
    ```json
    {
      "pr_url": "https://github.com/<owner>/<repo>/pull/<pr_number>",

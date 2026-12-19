@@ -120,7 +120,7 @@ Verify whether Pull Request review comments have been properly addressed in code
      ---
      *Note: this response was made by [ufs-chem-pr-review-mcp](https://github.com/benkozi/ufs-chem-pr-review-mcp) @ [<SHORT_SHA>](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/<FULL_SHA>)*
      ```
-2. **Write `verify-pr-responses-payload.json`** to the target output directory (ensure parent directories exist):
+2. **Write `verify-pr-responses-payload.json` (and `verify-pr-responses.md`) into a dedicated cycle directory — never overwrite in place**: write into the active cycle subdirectory (e.g., `<target_dir>/YYYYMMDD-HHMM-r<N>/`), or create a fresh timestamped cycle subdirectory (`YYYYMMDD-HHMM-r<N+1>/`) if a prior `verify-pr-responses-payload.json` already exists (ensure parent directories exist):
    ```json
    {
      "pr_url": "https://github.com/<owner>/<repo>/pull/<pr_number>",
