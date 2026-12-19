@@ -251,7 +251,7 @@ Review large PRs in logical chunks (**Security/Safety â†’ Correctness/Physics â†
    - **Testing Quality**: Critical paths and new branches must have tests with descriptive names, Arrange-Act-Assert structure, specific assertions, and boundary/edge-case coverage (e.g., antimeridian seams, pole bounds, empty/invalid inputs).
    - **Performance & Resource Management**: Proper cleanup of handles/files/descriptors (e.g., NetCDF/AMIO/ESMF handles on all return paths), appropriate algorithmic complexity, and caching keys that canonicalize equivalent inputs.
    - **Architecture & Coupling**: Clear separation of concerns, consistent patterns across the codebase, and proper dependency direction.
-   - **Security & Input Hygiene**: No hardcoded credentials/tokens or unvalidated external paths/inputs.
+   - **Security, PII & Input Hygiene**: No hardcoded credentials/tokens, PII (personal emails, phone numbers, internal hostnames), personal local paths (`/Users/<name>`, `/home/<name>`, Dropbox/Google Drive/OneDrive paths, private token file paths like `~/.config/gh/...`), or unvalidated external paths/inputs.
    - **Documentation & Breaking Changes**: Public APIs, YAML/namelist config keys, and breaking behavior changes documented accurately; recognize well-written code and strong design choices in the summary.
 5. **Historical Precedents & Guidelines (MCP Server)**:
    - For deeper review precedent search, call `search_review_history` on MCP server `ufs-chem-pr-review`.
