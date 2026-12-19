@@ -565,13 +565,13 @@ def test_github_client_secondary_rate_limit_retry_and_primary_reset() -> None:
 
 @respx.mock
 def test_github_client_check_response_rate_limit_direct() -> None:
-    # Exercise _check_response rate-limit branch directly (used by non-_get methods like POST)
+    # Exercise _check_response rate-limit branch directly (used by non-_get methods like DELETE)
     client = GitHubClient(token="tok")
-    respx.get("https://api.github.com/repos/test/repo").respond(
+    respx.delete("https://api.github.com/repos/test/repo/pulls/1/reviews/99").respond(
         status_code=403, text="API rate limit exceeded"
     )
     with pytest.raises(GitHubRateLimitError):
-        client.get_repo_info("test/repo")
+        client.delete_pending_review("test/repo", 1, 99)
 
 
 @respx.mock
@@ -765,7 +765,7 @@ def test_sync_repository_bounded_per_pr_and_expanding_cap(tmp_db_path: Path) -> 
     )
     assert synced == 1
 
-    # 3) If expanding PR was already in bulk grouped comments, skip duplicate per-PR call
+    # 3) If expanding PR was also in bulk grouped comments, still fetch full per-PR history
     db.upsert_repository("test/repo2", "https://github.com/test/repo2")
     db.update_repo_synced_at("test/repo2", datetime(2026, 10, 5, tzinfo=timezone.utc))
     respx.get("https://api.github.com/repos/test/repo2/pulls").respond(
@@ -791,12 +791,38 @@ def test_sync_repository_bounded_per_pr_and_expanding_cap(tmp_db_path: Path) -> 
                 "pull_request_url": "https://api.github.com/repos/test/repo2/pulls/10",
                 "user": {"login": "rev"},
                 "author_association": "MEMBER",
-                "body": "Already in bulk",
+                "body": "Recent comment",
                 "path": "src/b.F90",
                 "line": 3,
                 "created_at": "2026-10-06T00:00:00Z",
                 "updated_at": "2026-10-06T00:00:00Z",
             }
+        ]
+    )
+    respx.get("https://api.github.com/repos/test/repo2/pulls/10/comments").respond(
+        json=[
+            {
+                "id": 76,
+                "node_id": "C_OLD_10",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Older comment missed by since=",
+                "path": "src/b.F90",
+                "line": 1,
+                "created_at": "2026-09-02T00:00:00Z",
+                "updated_at": "2026-09-02T00:00:00Z",
+            },
+            {
+                "id": 77,
+                "node_id": "C_BULK_10",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Recent comment",
+                "path": "src/b.F90",
+                "line": 3,
+                "created_at": "2026-10-06T00:00:00Z",
+                "updated_at": "2026-10-06T00:00:00Z",
+            },
         ]
     )
     assert (
@@ -808,7 +834,7 @@ def test_sync_repository_bounded_per_pr_and_expanding_cap(tmp_db_path: Path) -> 
             max_prs=5,
             skip_followup_diffs=True,
         )
-        == 1
+        == 2
     )
 
 
@@ -828,3 +854,212 @@ def test_sync_repository_rate_limit_preserves_watermark(tmp_db_path: Path) -> No
     repo = db.get_repository("test/limited")
     assert repo is not None
     assert repo["last_synced_at"] == ""
+
+    with pytest.raises(GitHubRateLimitError):
+        sync_repository(
+            client,
+            db,
+            "test/limited",
+            "https://github.com/test/limited",
+            fail_on_rate_limit=True,
+        )
+
+
+@respx.mock
+def test_github_client_unauthenticated_default_reserve_and_get_repo_retry() -> None:
+    sleeps: list[float] = []
+    client = GitHubClient(token=None, sleep_fn=sleeps.append)
+    # Unauthenticated quota (59/60) must NOT trip default rate_limit_reserve=0
+    respx.get("https://api.github.com/repos/test/repo/pulls/1/comments").respond(
+        json=[],
+        headers={"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": "59"},
+    )
+    assert client.get_pr_comments("test/repo", 1) == []
+
+    # Read helper get_repo_info routes through _get and retries on 429
+    route = respx.get("https://api.github.com/repos/test/repo")
+    route.side_effect = [
+        respx.MockResponse(status_code=429, headers={"Retry-After": "10"}, text="slow"),
+        respx.MockResponse(status_code=200, json={"full_name": "test/repo"}),
+    ]
+    assert client.get_repo_info("test/repo")["full_name"] == "test/repo"
+    assert sleeps == [15.0]
+
+
+@respx.mock
+def test_sync_repository_lazy_pr_pagination_stops_before_page2(
+    tmp_db_path: Path,
+) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok")
+
+    db.upsert_repository("test/paged", "https://github.com/test/paged")
+    t_old = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    for pr_num in range(1, 6):
+        db.upsert_pull_request(
+            "test/paged",
+            pr_num,
+            f"PR {pr_num}",
+            "dev",
+            "closed",
+            "b",
+            "h",
+            t_old,
+            t_old,
+        )
+    db.update_repo_synced_at("test/paged", datetime(2026, 10, 2, tzinfo=timezone.utc))
+
+    respx.get("https://api.github.com/repos/test/paged/pulls").respond(
+        json=[
+            {
+                "number": pr_num,
+                "title": f"PR {pr_num}",
+                "user": {"login": "dev"},
+                "state": "closed",
+                "base": {"sha": "b"},
+                "head": {"sha": "h"},
+                "created_at": "2026-10-01T00:00:00Z",
+                "updated_at": "2026-10-01T00:00:00Z",
+                "merged_at": None,
+            }
+            for pr_num in range(5, 0, -1)
+        ],
+        headers={
+            "Link": '<https://api.github.com/repos/test/paged/pulls?page=2>; rel="next"'
+        },
+    )
+    page2_route = respx.get(
+        "https://api.github.com/repos/test/paged/pulls?page=2"
+    ).respond(json=[])
+    respx.get("https://api.github.com/repos/test/paged/pulls/comments").respond(json=[])
+
+    sync_repository(
+        client,
+        db,
+        "test/paged",
+        "https://github.com/test/paged",
+        skip_followup_diffs=True,
+    )
+    assert not page2_route.called
+
+
+@respx.mock
+def test_sync_repository_preserves_followup_and_refreshes_core_commits(
+    tmp_db_path: Path,
+) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok")
+
+    # Seed repo with PR #1 and an existing comment that has follow-up evidence
+    db.upsert_repository(
+        "ufs-community/CATChem", "https://github.com/ufs-community/CATChem"
+    )
+    t1 = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    db.upsert_pull_request(
+        "ufs-community/CATChem", 1, "PR 1", "dev", "open", "b", "h", t1, t1
+    )
+    db.update_repo_synced_at(
+        "ufs-community/CATChem", datetime(2026, 10, 2, tzinfo=timezone.utc)
+    )
+
+    # Incremental core sync sees PR #1 updated by a corrective commit (no comment edits in bulk)
+    respx.get("https://api.github.com/repos/ufs-community/CATChem/pulls").respond(
+        json=[
+            {
+                "number": 1,
+                "title": "PR 1",
+                "user": {"login": "dev"},
+                "state": "open",
+                "base": {"sha": "b"},
+                "head": {"sha": "h2"},
+                "created_at": "2026-10-01T00:00:00Z",
+                "updated_at": "2026-10-03T00:00:00Z",
+                "merged_at": None,
+            }
+        ]
+    )
+    respx.get(
+        "https://api.github.com/repos/ufs-community/CATChem/pulls/comments"
+    ).respond(json=[])
+    respx.get(
+        "https://api.github.com/repos/ufs-community/CATChem/pulls/1/comments"
+    ).respond(
+        json=[
+            {
+                "id": 90,
+                "node_id": "C_KEEP_FOLLOWUP",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Fix unit scaling",
+                "path": "src/a.F90",
+                "line": 10,
+                "created_at": "2026-10-01T01:00:00Z",
+                "updated_at": "2026-10-01T01:00:00Z",
+            }
+        ]
+    )
+    respx.get(
+        "https://api.github.com/repos/ufs-community/CATChem/pulls/1/commits"
+    ).respond(
+        json=[
+            {"sha": "fixsha", "commit": {"committer": {"date": "2026-10-03T00:00:00Z"}}}
+        ]
+    )
+    respx.get(
+        "https://api.github.com/repos/ufs-community/CATChem/commits/fixsha"
+    ).respond(
+        json={
+            "files": [
+                {"filename": "src/a.F90", "patch": "@@ -9,2 +9,2 @@\n-old\n+new\n"}
+            ]
+        }
+    )
+
+    assert (
+        sync_repository(
+            client,
+            db,
+            "ufs-community/CATChem",
+            "https://github.com/ufs-community/CATChem",
+            tier=RepoTier.CORE,
+        )
+        == 1
+    )
+    stored = db.get_review_comments_for_pr("ufs-community/CATChem", 1)
+    assert stored[0].has_diff_followup is True
+
+    # A later sync with skip_followup_diffs=True must preserve has_diff_followup=True
+    respx.get(
+        "https://api.github.com/repos/ufs-community/CATChem/pulls/comments"
+    ).respond(
+        json=[
+            {
+                "id": 90,
+                "node_id": "C_KEEP_FOLLOWUP",
+                "pull_request_url": "https://api.github.com/repos/ufs-community/CATChem/pulls/1",
+                "user": {"login": "rev"},
+                "author_association": "MEMBER",
+                "body": "Fix unit scaling (edited)",
+                "path": "src/a.F90",
+                "line": 10,
+                "created_at": "2026-10-01T01:00:00Z",
+                "updated_at": "2026-10-04T00:00:00Z",
+            }
+        ]
+    )
+    assert (
+        sync_repository(
+            client,
+            db,
+            "ufs-community/CATChem",
+            "https://github.com/ufs-community/CATChem",
+            tier=RepoTier.CORE,
+            skip_followup_diffs=True,
+            full_resync=True,
+        )
+        == 1
+    )
+    stored_after = db.get_review_comments_for_pr("ufs-community/CATChem", 1)
+    assert stored_after[0].has_diff_followup is True

@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -87,7 +87,7 @@ class GitHubClient:
         base_url: str = "https://api.github.com",
         *,
         request_delay: float = 0.0,
-        rate_limit_reserve: int = 500,
+        rate_limit_reserve: int = 0,
         max_requests_per_hour: int | None = None,
         wait_on_rate_limit: bool = False,
         max_retries: int = 3,
@@ -150,12 +150,12 @@ class GitHubClient:
             except ValueError:
                 reset_at = None
 
-        if remaining < 2 * self._rate_limit_reserve:
+        if self._rate_limit_reserve > 0 and remaining < 2 * self._rate_limit_reserve:
             self._adaptive_delay = min(2.0, max(0.25, self._request_delay * 2.0))
         else:
             self._adaptive_delay = 0.0
 
-        if remaining <= self._rate_limit_reserve:
+        if self._rate_limit_reserve > 0 and remaining <= self._rate_limit_reserve:
             wait_seconds = (
                 max(0.0, (reset_at - self._now_fn()) + 5.0)
                 if reset_at is not None
@@ -265,6 +265,27 @@ class GitHubClient:
                 f"GitHub API error {response.status_code}: {response.text}"
             )
 
+    def iter_pull_requests(
+        self,
+        repo: str,
+        state: str = "all",
+        sort: str = "updated",
+        direction: str = "desc",
+        max_items: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Lazily yield pull requests page-by-page so callers can early-stop pagination."""
+        url = f"{self.base_url}/repos/{repo}/pulls"
+        return self._iter_paginated(
+            url,
+            params={
+                "state": state,
+                "sort": sort,
+                "direction": direction,
+                "per_page": 100,
+            },
+            max_items=max_items,
+        )
+
     def get_pull_requests(
         self,
         repo: str,
@@ -274,16 +295,14 @@ class GitHubClient:
         max_items: int | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch pull requests for a repository with pagination."""
-        url = f"{self.base_url}/repos/{repo}/pulls"
-        return self._get_paginated(
-            url,
-            params={
-                "state": state,
-                "sort": sort,
-                "direction": direction,
-                "per_page": 100,
-            },
-            max_items=max_items,
+        return list(
+            self.iter_pull_requests(
+                repo,
+                state=state,
+                sort=sort,
+                direction=direction,
+                max_items=max_items,
+            )
         )
 
     def get_pr_diff(self, repo: str, pr_number: int) -> str:
@@ -310,6 +329,26 @@ class GitHubClient:
 
         return "\n".join(hunks)
 
+    def _iter_paginated(
+        self,
+        url: str,
+        params: dict[str, str | int] | None = None,
+        max_items: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Lazily yield items across pages of a GitHub REST list endpoint."""
+        yielded = 0
+        next_url: str | None = url
+        next_params: dict[str, str | int] | None = params
+        while next_url is not None:
+            resp = self._get(next_url, params=next_params)
+            for item in resp.json():
+                yield item
+                yielded += 1
+                if max_items is not None and yielded >= max_items:
+                    return
+            next_url = _extract_next_link(resp.headers.get("Link"))
+            next_params = None
+
     def _get_paginated(
         self,
         url: str,
@@ -317,23 +356,12 @@ class GitHubClient:
         max_items: int | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch pages of a GitHub REST list endpoint following Link rel='next'."""
-        results: list[dict[str, Any]] = []
-        next_url: str | None = url
-        next_params: dict[str, str | int] | None = params
-        while next_url is not None:
-            resp = self._get(next_url, params=next_params)
-            results.extend(list(resp.json()))
-            if max_items is not None and len(results) >= max_items:
-                return results[:max_items]
-            next_url = _extract_next_link(resp.headers.get("Link"))
-            next_params = None
-        return results
+        return list(self._iter_paginated(url, params=params, max_items=max_items))
 
     def get_pull_request(self, repo: str, pr_number: int) -> dict[str, Any]:
         """Fetch metadata for a single pull request."""
         url = f"{self.base_url}/repos/{repo}/pulls/{pr_number}"
-        resp = self._client.get(url)
-        self._check_response(resp)
+        resp = self._get(url)
         return dict(resp.json())
 
     def get_pr_files(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
@@ -344,8 +372,7 @@ class GitHubClient:
     def get_file_content(self, repo: str, path: str, ref: str) -> str:
         """Fetch and decode UTF-8 text content of a repository file at a git ref."""
         url = f"{self.base_url}/repos/{repo}/contents/{path.lstrip('/')}"
-        resp = self._client.get(url, params={"ref": ref})
-        self._check_response(resp)
+        resp = self._get(url, params={"ref": ref})
         data = dict(resp.json())
         raw_content = str(data.get("content", ""))
         encoding = str(data.get("encoding", ""))
@@ -356,15 +383,13 @@ class GitHubClient:
     def get_repo_info(self, repo: str) -> dict[str, Any]:
         """Fetch repository metadata (including fork parent info if applicable)."""
         url = f"{self.base_url}/repos/{repo}"
-        resp = self._client.get(url)
-        self._check_response(resp)
+        resp = self._get(url)
         return dict(resp.json())
 
     def get_pulls_for_commit(self, repo: str, commit_sha: str) -> list[dict[str, Any]]:
         """Fetch pull requests associated with a specific commit SHA."""
         url = f"{self.base_url}/repos/{repo}/commits/{commit_sha}/pulls"
-        resp = self._client.get(url, params={"per_page": 100})
-        self._check_response(resp)
+        resp = self._get(url, params={"per_page": 100})
         return list(resp.json())
 
     def get_pulls_by_head(
@@ -372,10 +397,7 @@ class GitHubClient:
     ) -> list[dict[str, Any]]:
         """Fetch pull requests matching a 'user:branch' head specification."""
         url = f"{self.base_url}/repos/{repo}/pulls"
-        resp = self._client.get(
-            url, params={"head": head, "state": state, "per_page": 50}
-        )
-        self._check_response(resp)
+        resp = self._get(url, params={"head": head, "state": state, "per_page": 50})
         return list(resp.json())
 
     def compare_commits(
@@ -383,15 +405,13 @@ class GitHubClient:
     ) -> dict[str, Any]:
         """Compare two commits in a repository."""
         url = f"{self.base_url}/repos/{repo}/compare/{base_sha}...{head_sha}"
-        resp = self._client.get(url)
-        self._check_response(resp)
+        resp = self._get(url)
         return dict(resp.json())
 
     def get_authenticated_user(self) -> dict[str, Any]:
         """Fetch profile metadata for the currently authenticated GitHub user."""
         url = f"{self.base_url}/user"
-        resp = self._client.get(url)
-        self._check_response(resp)
+        resp = self._get(url)
         return dict(resp.json())
 
     def create_pending_review(
@@ -465,15 +485,13 @@ class GitHubClient:
     def get_issue_comments(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
         """Fetch general discussion/conversation comments for an issue/PR."""
         url = f"{self.base_url}/repos/{repo}/issues/{pr_number}/comments"
-        resp = self._client.get(url, params={"per_page": 100})
-        self._check_response(resp)
+        resp = self._get(url, params={"per_page": 100})
         return list(resp.json())
 
     def get_pr_reviews(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
         """Fetch list of reviews for a pull request."""
         url = f"{self.base_url}/repos/{repo}/pulls/{pr_number}/reviews"
-        resp = self._client.get(url, params={"per_page": 100})
-        self._check_response(resp)
+        resp = self._get(url, params={"per_page": 100})
         return list(resp.json())
 
     def get_review_comments(
@@ -481,8 +499,7 @@ class GitHubClient:
     ) -> list[dict[str, Any]]:
         """Fetch inline comments associated with a specific review."""
         url = f"{self.base_url}/repos/{repo}/pulls/{pr_number}/reviews/{review_id}/comments"
-        resp = self._client.get(url, params={"per_page": 100})
-        self._check_response(resp)
+        resp = self._get(url, params={"per_page": 100})
         return list(resp.json())
 
     def get_pending_review_comments(

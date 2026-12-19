@@ -424,3 +424,45 @@ repositories:
     assert [c["repo_name"] for c in calls] == ["ufs-community/ufs-weather-model"]
     assert calls[0]["skip_followup_diffs"] is False
     assert calls[0]["max_prs"] == 25
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        ["--max-prs", "0"],
+        ["--max-prs", "-1"],
+        ["--max-requests-per-hour", "0"],
+        ["--request-delay", "-0.5"],
+        ["--rate-limit-reserve", "-10"],
+    ],
+)
+def test_cli_rejects_invalid_numeric_flags(bad_args: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(bad_args)
+    assert exc_info.value.code == 2
+
+
+def test_cli_fail_on_rate_limit_exits_nonzero(
+    tmp_path: Path, single_repo_cfg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ufs_chem_pr_review_mcp.ingest.client import GitHubRateLimitError
+
+    db_file = tmp_path / "rl.sqlite3"
+
+    def mock_rl(*args: Any, **kwargs: Any) -> int:
+        raise GitHubRateLimitError("Rate limit exhausted")
+
+    monkeypatch.setattr("ufs_chem_pr_review_mcp.cli.sync.sync_repository", mock_rl)
+    ret = main(
+        [
+            "--config",
+            str(single_repo_cfg),
+            "--db",
+            str(db_file),
+            "--create-db",
+            "--token",
+            "mock_token",
+            "--fail-on-rate-limit",
+        ]
+    )
+    assert ret == 1

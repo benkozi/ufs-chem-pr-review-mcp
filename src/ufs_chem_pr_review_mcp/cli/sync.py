@@ -11,7 +11,11 @@ from ufs_chem_pr_review_mcp.config import (
 )
 from ufs_chem_pr_review_mcp.db.pruning import prune_database
 from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
-from ufs_chem_pr_review_mcp.ingest.client import GitHubClient, resolve_github_token
+from ufs_chem_pr_review_mcp.ingest.client import (
+    GitHubClient,
+    GitHubRateLimitError,
+    resolve_github_token,
+)
 from ufs_chem_pr_review_mcp.ingest.syncer import sync_repository
 from ufs_chem_pr_review_mcp.logs import configure_logging, get_logger
 from ufs_chem_pr_review_mcp.models.common import RepoTier
@@ -202,6 +206,15 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.max_prs is not None and args.max_prs < 1:
+        parser.error("--max-prs must be >= 1")
+    if args.max_requests_per_hour is not None and args.max_requests_per_hour < 1:
+        parser.error("--max-requests-per-hour must be >= 1")
+    if args.request_delay < 0:
+        parser.error("--request-delay must be >= 0")
+    if args.rate_limit_reserve < 0:
+        parser.error("--rate-limit-reserve must be >= 0")
+
     configure_logging(level=args.log_level)
     settings = Settings()
 
@@ -308,7 +321,16 @@ def main(argv: list[str] | None = None) -> int:
                     max_prs=args.max_prs,
                     skip_followup_diffs=skip_diffs_override,
                     full_resync=args.full_resync,
+                    fail_on_rate_limit=args.fail_on_rate_limit,
                 )
+            except GitHubRateLimitError as e:
+                logger.error(
+                    "Rate limit exhausted while syncing %s (--fail-on-rate-limit): %s",
+                    r.name,
+                    e,
+                )
+                db.checkpoint()
+                return 1
             except Exception as e:
                 logger.error(f"Failed to sync repository {r.name}: {e}")
 

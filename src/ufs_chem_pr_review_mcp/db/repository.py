@@ -527,6 +527,7 @@ class ReviewDatabase:
         diff_followup_status: DiffFollowUpStatus,
         created_at: datetime,
         updated_at: datetime,
+        preserve_followup: bool = False,
     ) -> int:
         """Insert or replace a review comment record."""
         now = datetime.now(timezone.utc).isoformat()
@@ -548,8 +549,15 @@ class ReviewDatabase:
                 )
             pr_id = pr_row["id"]
 
+            followup_update_sql = (
+                ""
+                if preserve_followup
+                else """
+                    has_diff_followup = excluded.has_diff_followup,
+                    diff_followup_status = excluded.diff_followup_status,"""
+            )
             cursor.execute(
-                """
+                f"""
                 INSERT INTO review_comments (
                     pr_id, comment_node_id, author_login, author_association,
                     body, path, line, original_line, start_line, side, diff_hunk,
@@ -559,9 +567,7 @@ class ReviewDatabase:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(comment_node_id) DO UPDATE SET
                     body = excluded.body,
-                    line = excluded.line,
-                    has_diff_followup = excluded.has_diff_followup,
-                    diff_followup_status = excluded.diff_followup_status,
+                    line = excluded.line,{followup_update_sql}
                     updated_at = excluded.updated_at,
                     indexed_at = excluded.indexed_at
                 RETURNING id;

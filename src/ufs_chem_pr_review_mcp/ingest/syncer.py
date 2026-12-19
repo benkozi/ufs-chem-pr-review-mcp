@@ -163,6 +163,7 @@ def _store_pr_comments(
             updated_at=datetime.fromisoformat(
                 comment["updated_at"].replace("Z", "+00:00")
             ),
+            preserve_followup=skip_followup_diffs,
         )
         stored_count += 1
 
@@ -182,6 +183,7 @@ def sync_repository(
     max_prs: int | None = None,
     skip_followup_diffs: bool | None = None,
     full_resync: bool = False,
+    fail_on_rate_limit: bool = False,
 ) -> int:
     """Synchronize pull requests, comments, and optional follow-up diffs into SQLite.
 
@@ -212,15 +214,16 @@ def sync_repository(
         datetime.fromisoformat(last_synced_str) if last_synced_str else None
     )
     watermarks = db.get_repo_pr_watermarks(repo_name)
+    sync_started_at = datetime.now(timezone.utc)
 
     total_comments_synced = 0
     skipped_prs = 0
     synced_pr_created_at: dict[int, datetime] = {}
-    newly_discovered_historical_prs: list[int] = []
+    newly_discovered_prs: list[int] = []
     expanding_cap = max_prs is not None and len(watermarks) < max_prs
 
     try:
-        prs = client.get_pull_requests(
+        prs_iter = client.iter_pull_requests(
             repo_name,
             state="all",
             sort="updated",
@@ -229,7 +232,7 @@ def sync_repository(
         )
 
         consecutive_unchanged = 0
-        for pr in prs:
+        for pr in prs_iter:
             pr_number = int(pr["number"])
             title = pr.get("title", "")
             author_login = pr.get("user", {}).get("login", "unknown")
@@ -244,15 +247,18 @@ def sync_repository(
                 else None
             )
 
-            if not full_resync and pr_number in watermarks:
+            if (
+                not full_resync
+                and last_synced_dt is not None
+                and pr_number in watermarks
+            ):
                 stored_state, stored_updated_str = watermarks[pr_number]
                 stored_updated_dt = datetime.fromisoformat(stored_updated_str)
                 if stored_state == "closed" and updated_at <= stored_updated_dt:
                     skipped_prs += 1
                     consecutive_unchanged += 1
                     if (
-                        last_synced_dt is not None
-                        and updated_at <= last_synced_dt
+                        updated_at <= last_synced_dt
                         and not expanding_cap
                         and consecutive_unchanged >= 5
                     ):
@@ -275,11 +281,10 @@ def sync_repository(
             synced_pr_created_at[pr_number] = created_at
             if (
                 not full_resync
-                and pr_number not in watermarks
                 and last_synced_dt is not None
-                and updated_at < last_synced_dt
+                and pr_number not in watermarks
             ):
-                newly_discovered_historical_prs.append(pr_number)
+                newly_discovered_prs.append(pr_number)
 
         use_bulk = (last_synced_dt is not None and not full_resync) or (max_prs is None)
         if use_bulk:
@@ -291,6 +296,10 @@ def sync_repository(
                 if (last_synced_dt is not None and not full_resync)
                 else None
             )
+            per_pr_full_fetch: set[int] = set(newly_discovered_prs)
+            if since_iso is not None and not effective_skip_diffs:
+                per_pr_full_fetch.update(synced_pr_created_at.keys())
+
             bulk_comments = client.get_repo_pull_comments(repo_name, since=since_iso)
             known_pr_numbers = set(watermarks.keys()) | set(synced_pr_created_at.keys())
             grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -302,6 +311,8 @@ def sync_repository(
                         repo_name,
                         comment.get("pull_request_url"),
                     )
+                    continue
+                if pr_num in per_pr_full_fetch:
                     continue
                 grouped[pr_num].append(comment)
 
@@ -319,10 +330,7 @@ def sync_repository(
                     skip_followup_diffs=effective_skip_diffs,
                 )
 
-            # Expanding --max-prs guard: fetch comments for newly discovered PRs older than last_synced_at
-            for pr_num in newly_discovered_historical_prs:
-                if pr_num in grouped:
-                    continue
+            for pr_num in sorted(per_pr_full_fetch):
                 pr_comments = client.get_pr_comments(repo_name, pr_num)
                 total_comments_synced += _store_pr_comments(
                     client=client,
@@ -354,9 +362,11 @@ def sync_repository(
             total_comments_synced,
             e,
         )
+        if fail_on_rate_limit:
+            raise
         return total_comments_synced
 
-    db.update_repo_synced_at(repo_name, datetime.now(timezone.utc))
+    db.update_repo_synced_at(repo_name, sync_started_at)
     logger.info(
         "Completed synchronization for %s: %d comments stored (%d PRs synced, %d unchanged skipped).",
         repo_name,
