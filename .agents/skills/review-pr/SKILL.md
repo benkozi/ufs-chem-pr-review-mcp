@@ -247,6 +247,7 @@ Review large PRs in logical chunks (**Security/Safety → Correctness/Physics �
    - Confirm dynamic allocations have `stat=rc, errmsg=msg`.
 4. **Systematic 6-Pillar Checklist** *(from `github/awesome-copilot` `code-review-generic.instructions.md`)*:
    - **Clean Code & Error Handling**: Single Responsibility Principle, DRY (no copy-pasted logic across modules/tests), shallow nesting, fail-fast input validation, meaningful exception/error messages, and zero silent failures or swallowed exceptions.
+   - **Stateful & Incremental Pipeline Invariants** *(for DB writers, caches, watermarks, and incremental syncers)*: Trace multi-run state transitions, not just single-run happy paths — verify crash/retry safety (interruption between metadata and child writes), start-vs-end watermark timestamps (so records created during a run are not missed on the next `since=` fetch), upsert clobbering (`ON CONFLICT DO UPDATE` must not overwrite richer prior fields with skipped/default values), and fail-fast error/exit-code propagation.
    - **Testing Quality**: Critical paths and new branches must have tests with descriptive names, Arrange-Act-Assert structure, specific assertions, and boundary/edge-case coverage (e.g., antimeridian seams, pole bounds, empty/invalid inputs).
    - **Performance & Resource Management**: Proper cleanup of handles/files/descriptors (e.g., NetCDF/AMIO/ESMF handles on all return paths), appropriate algorithmic complexity, and caching keys that canonicalize equivalent inputs.
    - **Architecture & Coupling**: Clear separation of concerns, consistent patterns across the codebase, and proper dependency direction.
@@ -260,8 +261,8 @@ Review large PRs in logical chunks (**Security/Safety → Correctness/Physics �
 7. **Scratch Space & Dependent Application Cross-Analysis**:
    - If checked out locally in scratch space (Phase 2b), search caller sites across the whole repository (`rg "subroutine_or_symbol"`) to verify whether modified subroutine interfaces, Fortran `intent`, or parameter types broke un-diffed callers.
    - Check dependent applications in the scratch space for breaking interface changes, NUOPC coupling contract mismatches, or namelist incompatibilities.
-8. **Optional Fresh-Eyes Subagent Pass (Large PRs, when Superpowers is installed)**:
-   - If the `superpowers` plugin's `requesting-code-review` skill is available and the PR is large or cross-cutting, optionally delegate a fresh-eyes spec-then-quality pass to an isolated subagent using its `requesting-code-review` pattern (passing the pinned `base_sha..head_sha` diff/checkout and PR requirements without session history), then deduplicate and fold any verified findings into the standard `review-pr` report (Sections 4–6) and `record_review_comments` pipeline. If `superpowers` is not installed, skip this optional pass and complete Phase 4 inline.
+8. **Fresh-Eyes Subagent Pass (Self-Reviews & Large/Stateful PRs)**:
+   - When reviewing a PR authored in the **same conversation** (to eliminate author blindness) or a large/stateful PR, delegate an adversarial fresh-eyes pass to an isolated read-only subagent (`research` — or `superpowers` `requesting-code-review` if installed), passing **only** the pinned `base_sha..head_sha` diff and PR requirements with zero prior session history. Deduplicate and fold verified findings into Sections 4–6 and `record_review_comments`. For small external PRs with no prior session context, complete Phase 4 inline.
 
 ### Phase 5: Severity Prioritization & Atomic Finding Decomposition
 1. Categorize every finding into standard severity tiers:
