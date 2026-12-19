@@ -185,6 +185,7 @@ def resolve_pr_stack(
     pr_url: str,
     max_depth: int = 5,
     output_dir: Path | None = None,
+    overwrite: bool = False,
 ) -> StackManifest:
     """Recursively resolve a GitHub PR and all updated git submodule PRs into a StackManifest."""
     parsed = parse_github_pr_url(pr_url)
@@ -580,6 +581,11 @@ def resolve_pr_stack(
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         manifest_path = output_dir / "stack_manifest.json"
+        if manifest_path.exists() and not overwrite:
+            raise FileExistsError(
+                f"Refusing to overwrite existing manifest: {manifest_path}. "
+                "Use a dedicated per-cycle subdirectory or pass overwrite=True."
+            )
         manifest_path.write_text(
             manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
         )

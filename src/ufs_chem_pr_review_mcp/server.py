@@ -719,6 +719,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         overview: str | None = None,
         executive_summary: list[str] | str | None = None,
         submodule_ci_report: str | None = None,
+        overwrite: bool = False,
     ) -> str:
         if pr_url:
             try:
@@ -874,6 +875,24 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             resolved_body_path = resolved_payload_path.with_name(
                 f"{resolved_payload_path.stem}_body.md"
             )
+            if not overwrite:
+                existing_paths = [
+                    str(p.resolve())
+                    for p in (resolved_payload_path, resolved_body_path)
+                    if p.exists()
+                ]
+                if existing_paths:
+                    return json.dumps(
+                        {
+                            "error": "Refusing to overwrite existing review artifact(s)",
+                            "existing_paths": existing_paths,
+                            "message": (
+                                "Use a dedicated per-cycle subdirectory (e.g. YYYYMMDD-HHMM-r2/) "
+                                "or pass overwrite=True explicitly."
+                            ),
+                        },
+                        indent=2,
+                    )
             if pending_payload.body:
                 resolved_body_path.write_text(
                     pending_payload.body.rstrip() + "\n", encoding="utf-8"
@@ -904,6 +923,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         pr_url: str,
         max_depth: int = 5,
         output_dir: str | None = None,
+        overwrite: bool = False,
     ) -> str:
         """Recursively discover updated git submodule PRs for a GitHub PR stack.
 
@@ -935,6 +955,22 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             )
 
         out_path = Path(output_dir).expanduser() if output_dir else None
+        if (
+            out_path is not None
+            and not overwrite
+            and (out_path / "stack_manifest.json").exists()
+        ):
+            return json.dumps(
+                {
+                    "error": "Refusing to overwrite existing stack_manifest.json",
+                    "existing_path": str((out_path / "stack_manifest.json").resolve()),
+                    "message": (
+                        "Use a dedicated per-cycle subdirectory (e.g. YYYYMMDD-HHMM-r2/) "
+                        "or pass overwrite=True explicitly."
+                    ),
+                },
+                indent=2,
+            )
         client = GitHubClient(token=token)
         try:
             manifest = _resolve_pr_stack_impl(
@@ -942,6 +978,7 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
                 pr_url=pr_url,
                 max_depth=max_depth,
                 output_dir=out_path,
+                overwrite=overwrite,
             )
             return manifest.model_dump_json(indent=2)
         except (ValueError, GitHubApiError) as exc:
