@@ -73,14 +73,14 @@ A recursive stack can span multiple GitHub organizations (e.g., `ufs-community` 
 ```bash
 # 1. Read-only pre-flight check (default mode):
 #    Verifies PR open state, commit SHA freshness, self-authored PRs, and existing pending drafts
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
   --dry-run
 
 # 2. Batch-stage PENDING reviews (inline comments only; strictly pending-only safe):
 #    Writes staged_reviews.json and prints clickable /files URLs for Web UI curation.
 #    Handles existing pending drafts via --on-existing-pending {skip,fail,replace} (default: skip).
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
   --stage
 
@@ -89,7 +89,7 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
 
 # 4. Submit the exact curated PENDING reviews WITH review_payload_body.md attached:
 #    Calls POST /repos/{owner}/{repo}/pulls/{pr}/reviews/{review_id}/events
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
   --submit
 ```
@@ -100,7 +100,7 @@ GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
 - **Auto verdict**: `--event auto` pre-selects each node's `recommended_verdict` from `stack_manifest.json` (falling back to `REQUEST_CHANGES`).
 - **Per-PR overrides**: repeatable `--pr-event owner/repo#pr=EVENT` for non-interactive `--yes` runs:
   ```bash
-  GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+  uv run ufs-chem-pr-review-post \
     --manifest reviews/ufs-weather-model-3472/stack_manifest.json \
     --submit --event REQUEST_CHANGES \
     --pr-event NOAA-EMC/ufsatm#1181=APPROVE \
@@ -120,7 +120,7 @@ Steps through each PR one at a time, automatically copies `review_payload_body.m
 ### Single-PR Usage
 `ufs-chem-pr-review-post` also works on standalone single-PR reviews without a manifest:
 ```bash
-GH_TOKEN="$(< ~/.config/gh/pr_write_token)" uv run ufs-chem-pr-review-post \
+uv run ufs-chem-pr-review-post \
   --pr-url https://github.com/ufs-community/CATChem/pull/123 \
   --payload reviews/catchem-123/review_payload.json \
   --stage

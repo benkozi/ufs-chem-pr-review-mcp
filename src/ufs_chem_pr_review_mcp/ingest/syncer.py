@@ -218,9 +218,26 @@ def sync_repository(
 
     total_comments_synced = 0
     skipped_prs = 0
+    pending_prs: dict[int, dict[str, Any]] = {}
     synced_pr_created_at: dict[int, datetime] = {}
     newly_discovered_prs: list[int] = []
     expanding_cap = max_prs is not None and len(watermarks) < max_prs
+
+    def _upsert_pending_pr(pr_num: int) -> None:
+        payload = pending_prs.pop(pr_num, None)
+        if payload is not None:
+            db.upsert_pull_request(
+                repo_name=repo_name,
+                pr_number=pr_num,
+                title=payload["title"],
+                author_login=payload["author_login"],
+                state=payload["state"],
+                base_sha=payload["base_sha"],
+                head_sha=payload["head_sha"],
+                created_at=payload["created_at"],
+                updated_at=payload["updated_at"],
+                merged_at=payload["merged_at"],
+            )
 
     try:
         prs_iter = client.iter_pull_requests(
@@ -266,18 +283,16 @@ def sync_repository(
                     continue
 
             consecutive_unchanged = 0
-            db.upsert_pull_request(
-                repo_name=repo_name,
-                pr_number=pr_number,
-                title=title,
-                author_login=author_login,
-                state=state,
-                base_sha=base_sha,
-                head_sha=head_sha,
-                created_at=created_at,
-                updated_at=updated_at,
-                merged_at=merged_at,
-            )
+            pending_prs[pr_number] = {
+                "title": title,
+                "author_login": author_login,
+                "state": state,
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "created_at": created_at,
+                "updated_at": updated_at,
+                "merged_at": merged_at,
+            }
             synced_pr_created_at[pr_number] = created_at
             if (
                 not full_resync
@@ -301,6 +316,12 @@ def sync_repository(
                 per_pr_full_fetch.update(synced_pr_created_at.keys())
 
             bulk_comments = client.get_repo_pull_comments(repo_name, since=since_iso)
+
+            # Commit non-per-PR-fetch PR metadata only after bulk comments succeed
+            for pending_pr_num in list(pending_prs.keys()):
+                if pending_pr_num not in per_pr_full_fetch:
+                    _upsert_pending_pr(pending_pr_num)
+
             known_pr_numbers = set(watermarks.keys()) | set(synced_pr_created_at.keys())
             grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
             for comment in bulk_comments:
@@ -332,6 +353,7 @@ def sync_repository(
 
             for pr_num in sorted(per_pr_full_fetch):
                 pr_comments = client.get_pr_comments(repo_name, pr_num)
+                _upsert_pending_pr(pr_num)
                 total_comments_synced += _store_pr_comments(
                     client=client,
                     db=db,
@@ -344,6 +366,7 @@ def sync_repository(
         else:
             for pr_num, pr_created in synced_pr_created_at.items():
                 pr_comments = client.get_pr_comments(repo_name, pr_num)
+                _upsert_pending_pr(pr_num)
                 total_comments_synced += _store_pr_comments(
                     client=client,
                     db=db,

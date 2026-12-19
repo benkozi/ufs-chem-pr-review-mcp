@@ -345,6 +345,23 @@ def test_select_repositories_opt_in_guardrail() -> None:
     assert len(select_repositories(repos, include_disabled=True)) == 3
     assert select_repositories(repos, groups=["nonexistent-group"]) == []
 
+    # Empty --with-group "" alongside --repo must NOT match ungrouped disabled repos
+    repos_with_ungrouped = [
+        *repos,
+        RepoConfig(
+            name="test/ungrouped-disabled",
+            url="https://github.com/test/ungrouped-disabled",
+            enabled=False,
+            group=None,
+        ),
+    ]
+    selected_empty_group = select_repositories(
+        repos_with_ungrouped,
+        repos=["ufs-community/CATChem"],
+        with_groups=[""],
+    )
+    assert [r.name for r in selected_empty_group] == ["ufs-community/CATChem"]
+
 
 def test_cli_group_and_followup_diff_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

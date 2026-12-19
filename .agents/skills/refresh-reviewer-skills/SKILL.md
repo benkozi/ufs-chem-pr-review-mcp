@@ -59,8 +59,8 @@ When refreshing reviewer skills and guidelines, inspect and reconcile against al
 
 ### Tier C: Ponytail Over-Engineering & Code Simplification Plugin
 1. **Installed Ponytail Skills**:
-   - `/Users/bkoziol/.gemini/config/plugins/ponytail/skills/ponytail-review/SKILL.md`
-   - `/Users/bkoziol/.gemini/config/plugins/ponytail/skills/ponytail-audit/SKILL.md`
+   - `~/.gemini/config/plugins/ponytail/skills/ponytail-review/SKILL.md`
+   - `~/.gemini/config/plugins/ponytail/skills/ponytail-audit/SKILL.md`
 2. **What We Extract**:
    - Simplification tags (`[delete]`, `[stdlib]`, `[native]`, `[yagni]`, `[shrink]`) and net removable line accounting ($L_{removable}$).
    - **Atomic Decomposition Rule**: Each Ponytail recommendation in a PR review must be split into a single-file, single-theme `[P2]` finding so it can be posted directly as an inline GitHub PR comment.
@@ -132,7 +132,7 @@ gh repo clone NOAA-EMC/omd-skills scratch/upstream_omd_skills -- --depth 1 --bra
   *(Note: `.ompd/` is explicitly listed in `.gitignore` to keep runtime caches out of git tracking).*
 
 ### Step 2: Inspect Local Ponytail Plugin & Historical Copilot Comments
-1. Read `/Users/bkoziol/.gemini/config/plugins/ponytail/skills/ponytail-review/SKILL.md` to check for any updated Ponytail rules or tags.
+1. Read `~/.gemini/config/plugins/ponytail/skills/ponytail-review/SKILL.md` to check for any updated Ponytail rules or tags.
 2. If `UFS_PR_REVIEW_DB_PATH` is set and points to an existing SQLite database, sample recent peer and Copilot review comments to check for emerging domain patterns across `CATChem`, `CECE`, and `HELM` (skip cleanly in DB-less mode):
    ```bash
    if [ -n "${UFS_PR_REVIEW_DB_PATH:-}" ] && [ -f "${UFS_PR_REVIEW_DB_PATH}" ]; then
@@ -157,14 +157,14 @@ gh repo clone NOAA-EMC/omd-skills scratch/upstream_omd_skills -- --depth 1 --bra
 When evaluating upstream changes:
 1. **Distill, Don't Dump**: Strip out web-app boilerplate (e.g., Java/Spring/SQL/React examples or HTML/CSS UI code) and retain only high-signal engineering, scientific computing, and review workflow practices applicable to C++, Fortran, Python, CMake, and Bash.
 2. **Synchronize Target Files**:
-   - **Primary Review Skill**: Update [`.agents/skills/review-pr/SKILL.md`](file:///Users/bkoziol/sandbox/git-benkozi/ufs-chem-pr-review-mcp/.agents/skills/review-pr/SKILL.md).
+   - **Primary Review Skill**: Update `.agents/skills/review-pr/SKILL.md`.
    - **Guideline Dual-Mirror**: If any language/EE2/HPC guideline changes, update **both**:
      - `src/ufs_chem_pr_review_mcp/resources/guidelines/<file>.md`
      - `.agents/rules/<file>.md` (if present)
    - **Automated Rule Engines**: If a new deterministic check is warranted, update `src/ufs_chem_pr_review_mcp/rules/ufs_chem.py` or `src/ufs_chem_pr_review_mcp/rules/ponytail.py`.
 
 ### Step 4: Verify Pre-Commit, Parser & Test Suite Compatibility
-Whenever the `[P*]` report schema, `Review Comment Template`, or any guideline/rule file is updated, run pre-commit across all files and verify that `parse_review_markdown_findings` in [`src/ufs_chem_pr_review_mcp/models/local_review.py`](file:///Users/bkoziol/sandbox/git-benkozi/ufs-chem-pr-review-mcp/src/ufs_chem_pr_review_mcp/models/local_review.py) cleanly parses the format with 100% test coverage:
+Whenever the `[P*]` report schema, `Review Comment Template`, or any guideline/rule file is updated, run pre-commit across all files and verify that `parse_review_markdown_findings` in `src/ufs_chem_pr_review_mcp/models/local_review.py` cleanly parses the format with 100% test coverage:
 
 ```bash
 uv run pre-commit run --all-files

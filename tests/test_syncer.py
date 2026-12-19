@@ -1063,3 +1063,95 @@ def test_sync_repository_preserves_followup_and_refreshes_core_commits(
     )
     stored_after = db.get_review_comments_for_pr("ufs-community/CATChem", 1)
     assert stored_after[0].has_diff_followup is True
+
+
+@respx.mock
+def test_sync_repository_interrupted_expanding_cap_retries_cleanly(
+    tmp_db_path: Path,
+) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok", wait_on_rate_limit=False)
+
+    # Seed repo with PR #2 already synced (bounded cap=1)
+    db.upsert_repository("test/retry", "https://github.com/test/retry")
+    t2 = datetime(2026, 10, 2, tzinfo=timezone.utc)
+    db.upsert_pull_request("test/retry", 2, "PR 2", "dev", "closed", "b", "h", t2, t2)
+    db.update_repo_synced_at("test/retry", datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+    prs_payload = [
+        {
+            "number": 2,
+            "title": "PR 2",
+            "user": {"login": "dev"},
+            "state": "closed",
+            "base": {"sha": "b"},
+            "head": {"sha": "h"},
+            "created_at": "2026-10-02T00:00:00Z",
+            "updated_at": "2026-10-02T00:00:00Z",
+            "merged_at": None,
+        },
+        {
+            "number": 1,
+            "title": "PR 1",
+            "user": {"login": "dev"},
+            "state": "closed",
+            "base": {"sha": "b"},
+            "head": {"sha": "h"},
+            "created_at": "2026-09-01T00:00:00Z",
+            "updated_at": "2026-09-01T00:00:00Z",
+            "merged_at": None,
+        },
+    ]
+    respx.get("https://api.github.com/repos/test/retry/pulls").respond(json=prs_payload)
+    respx.get("https://api.github.com/repos/test/retry/pulls/comments").respond(json=[])
+
+    # Run 1 (expanding to max_prs=2): interrupted by rate limit while fetching PR #1 comments
+    pr1_route = respx.get("https://api.github.com/repos/test/retry/pulls/1/comments")
+    pr1_route.side_effect = [
+        respx.MockResponse(status_code=403, text="API rate limit exceeded"),
+        respx.MockResponse(
+            status_code=200,
+            json=[
+                {
+                    "id": 88,
+                    "node_id": "C_RETRY_PR1",
+                    "user": {"login": "rev"},
+                    "author_association": "MEMBER",
+                    "body": "Recovered after retry",
+                    "path": "src/a.F90",
+                    "line": 5,
+                    "created_at": "2026-09-01T01:00:00Z",
+                    "updated_at": "2026-09-01T01:00:00Z",
+                }
+            ],
+        ),
+    ]
+
+    assert (
+        sync_repository(
+            client,
+            db,
+            "test/retry",
+            "https://github.com/test/retry",
+            max_prs=2,
+            skip_followup_diffs=True,
+        )
+        == 0
+    )
+    # PR #1 must NOT have been committed prematurely into pull_requests
+    assert db.get_pull_request("test/retry", 1) is None
+
+    # Run 2 (retry): PR #1 is discovered again and its comments are ingested cleanly
+    assert (
+        sync_repository(
+            client,
+            db,
+            "test/retry",
+            "https://github.com/test/retry",
+            max_prs=2,
+            skip_followup_diffs=True,
+        )
+        == 1
+    )
+    assert len(db.get_review_comments_for_pr("test/retry", 1)) == 1

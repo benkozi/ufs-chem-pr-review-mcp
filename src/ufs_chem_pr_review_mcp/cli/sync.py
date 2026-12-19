@@ -61,7 +61,10 @@ def select_repositories(
                 r.name.lower() in repo_allow
                 or (r_group and r_group in group_allow)
                 or r.tier.value.lower() in tier_allow
-                or (with_group_allow and (r.enabled or r_group in with_group_allow))
+                or (
+                    with_group_allow
+                    and (r.enabled or (r_group and r_group in with_group_allow))
+                )
             ):
                 selected.append(r)
         elif with_group_allow:
