@@ -80,7 +80,7 @@ When refreshing reviewer skills and guidelines, inspect and reconcile against al
 1. **Tracked UFS-Chem Repositories (`config/repositories.yaml`)**:
    - https://github.com/ufs-community/CATChem
    - https://github.com/ufs-community/CECE
-   - https://github.com/noaa-emc/HELM (and https://github.com/bbakernoaa/HELM-Project)
+   - https://github.com/NOAA-EMC/HELM (and https://github.com/bbakernoaa/HELM-Project)
    - https://github.com/ufs-community/ufs-chem-container
    - https://github.com/benkozi/ufs-chem-assay
    - https://github.com/ufs-community/ufs-ci-tools

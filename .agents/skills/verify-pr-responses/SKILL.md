@@ -95,7 +95,7 @@ Verify whether Pull Request review comments have been properly addressed in code
 ### Step 3: Code-Verified Thread Audit & Incremental Regression Check
 1. **Verify against actual code at `headRefOid`**:
    - Fetch the current PR diff (`gh pr diff <pr_number> --repo <owner>/<repo>`), incremental commit comparisons (`gh api repos/<owner>/<repo>/compare/<orig_sha>...<head_sha>`), or inspect a local checkout at `headRefOid`.
-   - Check CI status (`gh pr checks <pr_number> --repo <owner>/<repo>`) to verify whether tests and linters passed on `headRefOid`.
+   - Check CI status (`gh pr checks <pr_number> --repo <owner>/<repo>`) to verify whether tests and linters passed on `headRefOid` (note: `gh pr checks` exits with status `8` when checks are still `PENDING`; report `PENDING` clearly rather than treating exit code `8` as a CI failure).
    - **Never trust reply text alone** (e.g., `"Fixed in abc123"`). Confirm the actual code change, edge-case handling, and requested test coverage exist at `headRefOid`.
    - If the `superpowers` plugin's `receiving-code-review` skill is available, apply its anti-sycophancy verification discipline when evaluating author pushback.
 2. **Assign a 5-State Triage Verdict to Every Thread**:
@@ -170,7 +170,7 @@ Never run any of the mutations below automatically; execute only the specific ac
      --method POST \
      -f body="<reply_markdown>"
    ```
-   *(If default `gh auth` is read-only, prefix with `GH_TOKEN="$(< ~/.config/gh/pr_write_token)"`.)*
+   *(If your default `gh auth` is read-only, prefix with `GH_TOKEN="<write_token>"`.)*
 
 2. **Resolve Verified Threads (`RESOLVE` only, on explicit request)**:
    ```bash

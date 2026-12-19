@@ -54,12 +54,12 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
          FROM review_comments c
          JOIN pull_requests p ON c.pr_id = p.id
          JOIN repositories r ON p.repo_id = r.id
-         WHERE r.name = ?
+         WHERE LOWER(r.name) = LOWER(?)
      ''', ('${TARGET_REPO}',)).fetchone()
      print(row[0] if row and row[0] else 'NONE')
      "
      ```
-3. **Target-Repo-Only Scraping Policy (when external DB is writable)**: Because an external review database may already hold substantial cross-repository history, **never** scrape all configured repositories during `review-pr` (only run a full multi-repo scrape when the user explicitly requests syncing all repositories) and **never** pass `--create-db`.
+3. **Target-Repo-Only Scraping Policy (when external DB is writable)**: Because an external review database may already hold substantial cross-repository history, **never** scrape all configured repositories during `review-pr` (only run a full multi-repo scrape when the user explicitly requests syncing all repositories) and **never** pass `--create-db`. If `UFS_PR_REVIEW_DB_PATH` resides inside a live cloud-synced folder (Dropbox, Google Drive, OneDrive), avoid writing directly to it during `review-pr` (sync a local copy separately via `refresh-review-db` instead).
    - If the timestamp for `<target_repo>` is older than 24 hours, or if `<target_repo>` has not been indexed yet, run an incremental sync scoped strictly to the target repository:
      ```bash
      uv run ufs-chem-pr-review-sync --repo <target_repo>
@@ -175,7 +175,7 @@ For in-depth analysis beyond the PR diff hunks (e.g., verifying whole-file conte
      - **Common UFS-Chem Repositories & Dependencies**:
        - `ufs-community/CATChem`: CCPP Atmospheric Chemistry suite; couples to host models and emission components.
        - `ufs-community/CECE`: Chemistry Emission & Chemical Evolution; couples to CATChem chemistry drivers and input data readers.
-       - `noaa-emc/HELM`: High-resolution Emission and Loss Modeling; feeds gridded emissions data into CECE/CATChem.
+       - `NOAA-EMC/HELM`: High-resolution Emission and Loss Modeling; feeds gridded emissions data into CECE/CATChem.
        - `ufs-community/ufs-chem-container`: Container definitions and submodule integration tests.
        - `ufs-community/ufs-ci-tools`: Reusable GitHub Actions workflows, utility scripts, and automation templates for the UFS community.
        - Coupled host models & workflows: `ufs-weather-model`, `ufs-srw-app`, or `AQM`.

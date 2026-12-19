@@ -23,6 +23,7 @@ echo "${UFS_PR_REVIEW_DB_PATH:-UNSET}"
 - If `UFS_PR_REVIEW_DB_PATH` is unset or does not point to an existing file (and the user did not supply an existing `--db` path), **stop immediately** and notify the user:
   > "No existing review database found (`UFS_PR_REVIEW_DB_PATH` is unset or missing). `refresh-review-db` never creates a database by default. Either set `UFS_PR_REVIEW_DB_PATH` to an existing SQLite database (post a GitHub issue if you would like to obtain a copy) or explicitly invoke the `create-review-db` skill to build one from scratch."
 - **Never** pass `--create-db` from `refresh-review-db`.
+- **Cloud-Synced Folder Hygiene**: If `UFS_PR_REVIEW_DB_PATH` lives inside a live Dropbox, Google Drive, or OneDrive folder, copy it to a local scratch path (e.g. `/tmp/ufs_chem_reviews.sqlite3`), run `ufs-chem-pr-review-sync --db <local_copy>` so SQLite checkpoints cleanly to `DELETE` journal mode, and copy the single `.sqlite3` file back after verification.
 
 ### 1. Step 1: Preflight GitHub Authentication Check
 Verify GitHub credentials prior to launching the synchronizer:
@@ -57,17 +58,22 @@ The synchronizer performs:
 4. Retention policy enforcement (if requested), WAL checkpointing (`PRAGMA wal_checkpoint(TRUNCATE)`), and switching to `PRAGMA journal_mode = DELETE` for read-only mount portability.
 
 ### 4. Step 4: Verification & Database Health Check
-Verify that the database at `${UFS_PR_REVIEW_DB_PATH}` (or `<db_path>`) was updated:
+Verify that the database at `${UFS_PR_REVIEW_DB_PATH}` (or `<db_path>`) was updated cleanly:
 ```bash
 uv run python -c "
 import os, pathlib, sqlite3
 db = pathlib.Path(os.environ['UFS_PR_REVIEW_DB_PATH']).expanduser().resolve()
 con = sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True)
 cur = con.cursor()
+integrity = cur.execute('PRAGMA integrity_check').fetchone()[0]
+jmode = cur.execute('PRAGMA journal_mode').fetchone()[0]
 prs = cur.execute('SELECT count(*) FROM pull_requests').fetchone()[0]
 comments = cur.execute('SELECT count(*) FROM review_comments').fetchone()[0]
+fts = cur.execute('SELECT count(*) FROM comments_fts').fetchone()[0]
 latest = cur.execute('SELECT max(created_at) FROM review_comments').fetchone()[0]
-print(f'DB: {db} | Indexed PRs: {prs}, Indexed Comments: {comments}, Latest Review: {latest}')
+size_mb = db.stat().st_size / (1024 * 1024)
+print(f'DB: {db} ({size_mb:.2f} MB) | integrity={integrity} | journal={jmode}')
+print(f'Indexed PRs: {prs}, Comments: {comments}, FTS5: {fts}, Latest Review: {latest}')
 "
 ```
 
