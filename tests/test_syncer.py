@@ -1155,3 +1155,87 @@ def test_sync_repository_interrupted_expanding_cap_retries_cleanly(
         == 1
     )
     assert len(db.get_review_comments_for_pr("test/retry", 1)) == 1
+
+
+@respx.mock
+def test_sync_repository_rate_limit_on_commits_and_commit_detail(
+    tmp_db_path: Path,
+) -> None:
+    db = ReviewDatabase(tmp_db_path, create_if_missing=True)
+    db.init_schema()
+    client = GitHubClient(token="tok", wait_on_rate_limit=False)
+
+    pr_payload = [
+        {
+            "number": 1,
+            "title": "PR 1",
+            "user": {"login": "dev"},
+            "state": "closed",
+            "base": {"sha": "b"},
+            "head": {"sha": "h"},
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-10-02T00:00:00Z",
+            "merged_at": None,
+        }
+    ]
+    comment_payload = [
+        {
+            "id": 11,
+            "node_id": "C_RL_1",
+            "user": {"login": "rev"},
+            "author_association": "MEMBER",
+            "body": "Check units",
+            "path": "src/a.F90",
+            "line": 5,
+            "created_at": "2026-10-01T01:00:00Z",
+            "updated_at": "2026-10-01T01:00:00Z",
+        }
+    ]
+    respx.get("https://api.github.com/repos/test/rlcore/pulls").respond(json=pr_payload)
+    respx.get("https://api.github.com/repos/test/rlcore/pulls/1/comments").respond(
+        json=comment_payload
+    )
+
+    # 1) Rate limit on get_pr_commits must NOT commit PR #1 into pull_requests
+    commits_route = respx.get(
+        "https://api.github.com/repos/test/rlcore/pulls/1/commits"
+    )
+    commits_route.side_effect = [
+        respx.MockResponse(status_code=403, text="API rate limit exceeded"),
+        respx.MockResponse(
+            status_code=200,
+            json=[
+                {
+                    "sha": "c_rl",
+                    "commit": {"committer": {"date": "2026-10-02T00:00:00Z"}},
+                }
+            ],
+        ),
+    ]
+    assert (
+        sync_repository(
+            client,
+            db,
+            "test/rlcore",
+            "https://github.com/test/rlcore",
+            max_prs=1,
+            tier=RepoTier.CORE,
+        )
+        == 0
+    )
+    assert db.get_pull_request("test/rlcore", 1) is None
+
+    # 2) Rate limit on get_commit_detail must propagate when fail_on_rate_limit=True
+    respx.get("https://api.github.com/repos/test/rlcore/commits/c_rl").respond(
+        status_code=403, text="API rate limit exceeded"
+    )
+    with pytest.raises(GitHubRateLimitError):
+        sync_repository(
+            client,
+            db,
+            "test/rlcore",
+            "https://github.com/test/rlcore",
+            max_prs=1,
+            tier=RepoTier.CORE,
+            fail_on_rate_limit=True,
+        )

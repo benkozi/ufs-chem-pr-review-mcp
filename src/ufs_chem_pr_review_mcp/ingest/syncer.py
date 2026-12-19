@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -68,16 +69,13 @@ def _store_pr_comments(
     pr_created_at: datetime,
     comments: list[dict[str, Any]],
     skip_followup_diffs: bool,
+    before_write: Callable[[], None] | None = None,
 ) -> int:
     """Reconcile, classify, optionally track follow-up diffs, and store comments for one PR."""
     if not comments:
+        if before_write is not None:
+            before_write()
         return 0
-
-    db.reconcile_local_comments_for_pr(
-        repo_name=repo_name,
-        pr_number=pr_number,
-        incoming_gh_comments=comments,
-    )
 
     parsed_commits: list[dict[str, Any]] = []
     if not skip_followup_diffs:
@@ -93,6 +91,15 @@ def _store_pr_comments(
                 else pr_created_at
             )
             parsed_commits.append({"sha": c_sha, "date": c_date, "patches": None})
+
+    if before_write is not None:
+        before_write()
+
+    db.reconcile_local_comments_for_pr(
+        repo_name=repo_name,
+        pr_number=pr_number,
+        incoming_gh_comments=comments,
+    )
 
     stored_count = 0
     for comment in comments:
@@ -124,6 +131,8 @@ def _store_pr_comments(
                                         }
                                     )
                             pc["patches"] = patches_list
+                        except GitHubRateLimitError:
+                            raise
                         except Exception as e:
                             logger.warning(
                                 f"Failed to fetch commit {pc['sha']} detail: {e}"
@@ -353,7 +362,6 @@ def sync_repository(
 
             for pr_num in sorted(per_pr_full_fetch):
                 pr_comments = client.get_pr_comments(repo_name, pr_num)
-                _upsert_pending_pr(pr_num)
                 total_comments_synced += _store_pr_comments(
                     client=client,
                     db=db,
@@ -362,11 +370,11 @@ def sync_repository(
                     pr_created_at=synced_pr_created_at[pr_num],
                     comments=pr_comments,
                     skip_followup_diffs=effective_skip_diffs,
+                    before_write=lambda n=pr_num: _upsert_pending_pr(n),  # type: ignore[misc]
                 )
         else:
             for pr_num, pr_created in synced_pr_created_at.items():
                 pr_comments = client.get_pr_comments(repo_name, pr_num)
-                _upsert_pending_pr(pr_num)
                 total_comments_synced += _store_pr_comments(
                     client=client,
                     db=db,
@@ -375,6 +383,7 @@ def sync_repository(
                     pr_created_at=pr_created,
                     comments=pr_comments,
                     skip_followup_diffs=effective_skip_diffs,
+                    before_write=lambda n=pr_num: _upsert_pending_pr(n),  # type: ignore[misc]
                 )
     except GitHubRateLimitError as e:
         logger.warning(
