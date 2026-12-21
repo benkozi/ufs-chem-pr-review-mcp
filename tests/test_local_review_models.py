@@ -303,7 +303,9 @@ No location bullet here.
     assert findings[1].line is None
 
     # Test build_pending_review_payload without diff_text
-    payload_no_diff = build_pending_review_payload(findings, commit_id="abc1234")
+    payload_no_diff = build_pending_review_payload(
+        findings, commit_id="abc1234", model_name="Gemini 2.5 Pro"
+    )
     raw_no_diff = payload_no_diff.to_gh_api_json()
     assert '"event"' not in raw_no_diff
     assert len(payload_no_diff.comments) == 1
@@ -350,7 +352,7 @@ diff --git a/src/other.cpp b/src/other.cpp
         ),
     ]
     payload_with_diff = build_pending_review_payload(
-        extra_comments, diff_text=diff_text
+        extra_comments, diff_text=diff_text, model_name="Gemini 2.5 Pro"
     )
     assert len(payload_with_diff.comments) == 3
     assert payload_with_diff.comments[0].start_line == 12
@@ -396,6 +398,7 @@ def test_build_pending_review_payload_links_commit_hash() -> None:
     payload = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash=sha,
+        model_name="Gemini 2.5 Pro",
     )
     assert payload.body is not None
     assert (
@@ -410,6 +413,7 @@ def test_build_pending_review_payload_links_commit_hash() -> None:
     unknown_payload = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash="unknown",
+        model_name="Gemini 2.5 Pro",
     )
     assert unknown_payload.body is not None
     assert (
@@ -521,25 +525,16 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
     assert "<br>" not in p_name.body
     assert "- First bullet\n- Second bullet" in p_name.body
 
-    # model_vendor only
-    p_vendor = build_pending_review_payload(
-        comment,
-        mcp_commit_hash=sha,
-        model_vendor="Google DeepMind",
-    )
-    assert p_vendor.body is not None
-    assert "*SI Model & Vendor: Google DeepMind*\n*Pending code review" in p_vendor.body
-    assert "<br>" not in p_vendor.body
-
-    # thinking_effort only
+    # model_name + thinking_effort without model_vendor
     p_effort = build_pending_review_payload(
         comment,
         mcp_commit_hash=sha,
+        model_name="Gemini 2.5 Pro",
         thinking_effort="High",
     )
     assert p_effort.body is not None
     assert (
-        "*SI Model & Vendor: Thinking Effort: High*\n*Pending code review"
+        "*SI Model & Vendor: Gemini 2.5 Pro (Thinking Effort: High)*\n*Pending code review"
         in p_effort.body
     )
     assert "<br>" not in p_effort.body
@@ -548,9 +543,6 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
 @pytest.mark.parametrize(
     "valid_name",
     [
-        None,
-        "",
-        "   ",
         "Gemini 2.5 Pro",
         "Gemini 4 Neon",
         "Google / Gemini 4 Neon (Thinking Effort: Medium)",
@@ -559,10 +551,14 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
         "GPT-5.4",
     ],
 )
-def test_validate_model_name_accepts_specific_or_omitted_names(
-    valid_name: str | None,
-) -> None:
-    validate_model_name(valid_name)
+def test_validate_model_name_accepts_specific_names(valid_name: str) -> None:
+    assert validate_model_name(valid_name) == valid_name
+
+
+@pytest.mark.parametrize("empty_name", [None, "", "   "])
+def test_validate_model_name_rejects_empty_or_none(empty_name: str | None) -> None:
+    with pytest.raises(ValueError, match="required and cannot be empty"):
+        validate_model_name(empty_name)
 
 
 @pytest.mark.parametrize(
@@ -620,6 +616,7 @@ def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:
     payload = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash="ef332888632dd4d4afa20891a1319da37bfedf0f",
+        model_name="Gemini 2.5 Pro",
         executive_summary=["**Verdict**: COMMENT"],
         submodule_ci_report=f"### Updated Submodule CI Status\n\n{extracted}",
     )
@@ -638,6 +635,7 @@ def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:
     payload_no_sub = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash="ef332888632dd4d4afa20891a1319da37bfedf0f",
+        model_name="Gemini 2.5 Pro",
         executive_summary=["**Verdict**: COMMENT"],
     )
     assert payload_no_sub.body is not None
@@ -675,6 +673,7 @@ def test_parse_review_overview_and_non_bullet_payload_rendering() -> None:
     payload = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash="ef332888632dd4d4afa20891a1319da37bfedf0f",
+        model_name="Gemini 2.5 Pro",
         overview="- **Overview**: This PR simplifies CI checks cleanly.",
         executive_summary=["**Verdict**: REQUEST CHANGES"],
     )
@@ -721,6 +720,7 @@ def test_parse_review_haiku_and_rendering_above_overview() -> None:
     payload = build_pending_review_payload(
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash="ef332888632dd4d4afa20891a1319da37bfedf0f",
+        model_name="Gemini 2.5 Pro",
         haiku="Ocean winds arise,\nSulfur drifts into the sky,\nClean flux meets the sea.",
         overview="This PR adds GOCART DMS emissions cleanly.",
         executive_summary=["**Verdict**: REQUEST CHANGES"],
@@ -785,7 +785,10 @@ diff --git a/src/second.F90 b/src/second.F90
         ),
     ]
     payload = build_pending_review_payload(
-        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        comments,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 2
 
@@ -843,7 +846,10 @@ def test_build_pending_review_payload_single_relocated_finding_no_extra_header()
         )
     ]
     payload = build_pending_review_payload(
-        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        comments,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 1
     assert payload.comments[0].path == "src/mod.F90"
@@ -876,7 +882,10 @@ def test_build_pending_review_payload_delete_only_diff_falls_back_to_body() -> N
         ),
     ]
     payload = build_pending_review_payload(
-        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        comments,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 0
     assert payload.body is not None
@@ -917,7 +926,10 @@ def test_build_pending_review_payload_demotes_four_backtick_suggestion_in_body()
         )
     ]
     payload = build_pending_review_payload(
-        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        comments,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 1
     assert "````suggestion" not in payload.comments[0].body
@@ -957,7 +969,10 @@ Detailed technical rationale here.
 +    expected = logs_dir / filename
 """
     payload = build_pending_review_payload(
-        findings, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        findings,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 1
     body = payload.comments[0].body
@@ -1001,7 +1016,10 @@ def test_friendly_summary_edge_cases_and_haiku_submodule_normalization() -> None
         ),
     ]
     payload = build_pending_review_payload(
-        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        comments,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 2
     first_body = payload.comments[0].body
@@ -1089,7 +1107,10 @@ diff --git a/src/short_hunk.py b/src/short_hunk.py
         ),
     ]
     payload = build_pending_review_payload(
-        comments, diff_text=diff_text, mcp_commit_hash="abc1234567890"
+        comments,
+        diff_text=diff_text,
+        mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
     )
     assert len(payload.comments) == 4
 
@@ -1104,6 +1125,7 @@ diff --git a/src/short_hunk.py b/src/short_hunk.py
         [comments[0]],
         diff_text=diff_text,
         mcp_commit_hash="abc1234567890",
+        model_name="Gemini 2.5 Pro",
         max_selection_lines=1,
     )
     assert len(single_line_payload.comments) == 1

@@ -793,11 +793,11 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             )
 
         effective_vendor = model_vendor
-        effective_model = model_name
-        if not effective_vendor and not effective_model and extracted_model_attr:
-            effective_model = extracted_model_attr
+        effective_model_input = model_name
+        if not effective_vendor and not effective_model_input and extracted_model_attr:
+            effective_model_input = extracted_model_attr
         try:
-            validate_model_name(effective_model)
+            effective_model = validate_model_name(effective_model_input)
         except ValueError as e:
             return json.dumps(
                 {

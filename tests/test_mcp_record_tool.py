@@ -103,6 +103,7 @@ async def test_record_review_comments_with_structured_comments(
         {
             "pr_url": "https://github.com/ufs-community/CATChem/pull/123",
             "comments": comments,
+            "model_name": "Gemini 2.5 Pro",
         },
     )
     data = json.loads(_tool_text(res))
@@ -151,6 +152,7 @@ rate = 1.0_rk * temp * mw_scale
             "repo": "ufs-community/CATChem",
             "pr_number": 123,
             "review_file_path": str(md_path),
+            "model_name": "Gemini 2.5 Pro",
             "diff_text": """diff --git a/chem/rates.F90 b/chem/rates.F90
 --- a/chem/rates.F90
 +++ b/chem/rates.F90
@@ -251,6 +253,7 @@ Testing out-of-hunk.
             "pr_number": 999,
             "review_file_path": str(md_path),
             "diff_text": diff_text,
+            "model_name": "Gemini 2.5 Pro",
         },
     )
     data = json.loads(_tool_text(res))
@@ -294,6 +297,7 @@ async def test_record_review_comments_with_raw_markdown_text(
         {
             "pr_url": "https://github.com/ufs-community/CATChem/pull/456",
             "markdown_text": raw_text,
+            "model_name": "Gemini 2.5 Pro",
         },
     )
     data = json.loads(_tool_text(res))
@@ -337,6 +341,7 @@ async def test_record_review_comments_auto_fetches_diff(
             "repo": "ufs-community/CATChem",
             "pr_number": 101,
             "review_file_path": str(md_path),
+            "model_name": "Gemini 2.5 Pro",
         },
     )
     data1 = json.loads(_tool_text(res1))
@@ -349,6 +354,7 @@ async def test_record_review_comments_auto_fetches_diff(
             "repo": "ufs-community/CATChem",
             "pr_number": 102,
             "review_file_path": str(md_path),
+            "model_name": "Gemini 2.5 Pro",
         },
     )
     data_blocked = json.loads(_tool_text(res_blocked))
@@ -372,6 +378,7 @@ async def test_record_review_comments_auto_fetches_diff(
             "repo": "ufs-community/CATChem",
             "pr_number": 102,
             "review_file_path": str(md_path),
+            "model_name": "Gemini 2.5 Pro",
             "overwrite": True,
         },
     )
@@ -389,6 +396,7 @@ async def test_record_review_comments_auto_fetches_diff(
             "repo": "ufs-community/CATChem",
             "pr_number": 103,
             "review_file_path": str(md_path),
+            "model_name": "Gemini 2.5 Pro",
             "overwrite": True,
         },
     )
@@ -587,6 +595,7 @@ async def test_record_review_comments_db_less_still_writes_payload(
             ],
             "payload_output_path": str(payload_path),
             "diff_text": "diff --git a/chem/rates.F90 b/chem/rates.F90\n--- a/chem/rates.F90\n+++ b/chem/rates.F90\n@@ -8,4 +8,4 @@\n+  rate = 1.0\n",
+            "model_name": "Gemini 2.5 Pro",
             "overview": "Adds rate calculation.",
         },
     )
@@ -656,3 +665,24 @@ async def test_record_review_comments_rejects_generic_model_name(
     assert data_md["error"] == "Invalid model_name"
     assert "too generic" in data_md["message"]
     assert not (tmp_path / "review_payload.json").exists()
+
+    # Omitting model_name (and lacking SI Model & Vendor in markdown) is also rejected
+    res_missing = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CECE",
+            "pr_number": 205,
+            "comments": [
+                {
+                    "path": "src/driver/cece_driver_facade.cpp",
+                    "line": 10,
+                    "body": "Check sim_dt.valid",
+                }
+            ],
+            "payload_output_path": str(payload_path),
+        },
+    )
+    data_missing = json.loads(_tool_text(res_missing))
+    assert data_missing["error"] == "Invalid model_name"
+    assert "required and cannot be empty" in data_missing["message"]
+    assert not payload_path.exists()
