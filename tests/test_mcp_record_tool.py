@@ -410,7 +410,7 @@ async def test_record_review_comments_extracts_model_attribution_and_summary(
 This PR hardens the core module with clear boundaries and solid tests.
 
 - **Verdict**: REQUEST CHANGES
-- **SI Model & Vendor**: Google DeepMind / Gemini (Thinking Effort: Medium)
+- **SI Model & Vendor**: Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)
 
 ## 5. Detailed Findings & Machine-Applicable Suggestions
 
@@ -439,7 +439,7 @@ This PR hardens the core module with clear boundaries and solid tests.
     assert data["review_body_path"] is not None
     body_md = Path(data["review_body_path"]).read_text(encoding="utf-8")
     assert (
-        "SI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)"
+        "SI Model & Vendor: Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)"
         in body_md
     )
     assert (
@@ -464,7 +464,7 @@ async def test_record_review_comments_extracts_submodule_ci_status(
 
 ## 1. Executive Summary & Verdict
 - **Verdict**: COMMENT
-- **SI Model & Vendor**: Google DeepMind / Gemini (Thinking Effort: Medium)
+- **SI Model & Vendor**: Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)
 
 ## 3. GitHub Actions CI Checks & Test Coverage/Gating Analysis
 
@@ -598,3 +598,61 @@ async def test_record_review_comments_db_less_still_writes_payload(
     assert data["recorded_comments"] == []
     assert payload_path.is_file()
     assert Path(data["review_body_path"]).is_file()
+
+
+@pytest.mark.asyncio
+async def test_record_review_comments_rejects_generic_model_name(
+    mcp_app: FastMCP, tmp_path: Path
+) -> None:
+    payload_path = tmp_path / "review_payload.json"
+    res_direct = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CECE",
+            "pr_number": 205,
+            "comments": [
+                {
+                    "path": "src/driver/cece_driver_facade.cpp",
+                    "line": 10,
+                    "body": "Check sim_dt.valid",
+                }
+            ],
+            "payload_output_path": str(payload_path),
+            "model_vendor": "Google",
+            "model_name": "Gemini",
+            "thinking_effort": "Medium",
+        },
+    )
+    data_direct = json.loads(_tool_text(res_direct))
+    assert data_direct["error"] == "Invalid model_name"
+    assert "too generic" in data_direct["message"]
+    assert not payload_path.exists()
+
+    md_path = tmp_path / "review-generic-model.md"
+    md_path.write_text(
+        """# Pull Request Review: [ufs-community/CECE#205]
+
+## 1. Executive Summary & Verdict
+- **Verdict**: REQUEST CHANGES
+- **SI Model & Vendor**: Google / Gemini (Thinking Effort: Medium)
+
+## 5. Detailed Findings & Machine-Applicable Suggestions
+
+### [P1] Sample Finding
+- **Location**: `src/core.cpp:12`
+- **Problem**: Test problem.
+""",
+        encoding="utf-8",
+    )
+    res_md = await mcp_app.call_tool(
+        "record_review_comments",
+        {
+            "repo": "ufs-community/CECE",
+            "pr_number": 205,
+            "review_file_path": str(md_path),
+        },
+    )
+    data_md = json.loads(_tool_text(res_md))
+    assert data_md["error"] == "Invalid model_name"
+    assert "too generic" in data_md["message"]
+    assert not (tmp_path / "review_payload.json").exists()

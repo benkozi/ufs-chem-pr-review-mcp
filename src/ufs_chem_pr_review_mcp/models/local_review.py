@@ -541,6 +541,84 @@ _MODEL_VENDOR_RE = re.compile(
 )
 
 
+_THINKING_EFFORT_SUFFIX_RE = re.compile(
+    r"\(\s*thinking\s+effort\s*:[^)]*\)",
+    re.IGNORECASE,
+)
+
+_VENDOR_PREFIXES: tuple[str, ...] = (
+    "google deepmind ",
+    "github ",
+    "anthropic ",
+    "google ",
+    "openai ",
+    "meta ",
+    "xai ",
+)
+
+_GENERIC_MODEL_NAMES: frozenset[str] = frozenset(
+    {
+        "ai",
+        "anthropic",
+        "chatgpt",
+        "claude",
+        "copilot",
+        "deepseek",
+        "gemini",
+        "google",
+        "google deepmind",
+        "gpt",
+        "grok",
+        "llama",
+        "llm",
+        "meta",
+        "mistral",
+        "n/a",
+        "openai",
+        "qwen",
+        "tbd",
+        "unknown",
+        "xai",
+    }
+)
+
+
+def validate_model_name(model_name: str | None) -> None:
+    """Validate that a provided model_name specifies a concrete model version/variant.
+
+    Rejects bare model family names (e.g. ``'Gemini'``, ``'Claude'``, ``'GPT'``),
+    vendor-prefixed bare family names (e.g. ``'Google Gemini'``,
+    ``'Google / Gemini (Thinking Effort: Medium)'``), and placeholders
+    (e.g. ``'Unknown'``, ``'TBD'``). ``None`` or blank strings are allowed when
+    model attribution is omitted.
+    """
+    if model_name is None:
+        return
+    raw = model_name.strip()
+    if not raw:
+        return
+
+    cleaned = _THINKING_EFFORT_SUFFIX_RE.sub("", raw).strip()
+    if "/" in cleaned:
+        segments = [seg.strip() for seg in cleaned.split("/") if seg.strip()]
+        candidate = segments[-1] if segments else ""
+    else:
+        candidate = cleaned
+
+    normalized = " ".join(candidate.lower().split())
+    for prefix in _VENDOR_PREFIXES:
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix) :].strip()
+            break
+
+    if not normalized or normalized in _GENERIC_MODEL_NAMES:
+        raise ValueError(
+            f"model_name '{raw}' is too generic (bare model family or placeholder). "
+            "Specify the exact model version or variant (e.g. 'Gemini 2.5 Pro', "
+            "'Gemini 4 Neon', 'Claude Opus 4.6', 'GPT-5.4')."
+        )
+
+
 def parse_review_model_attribution(markdown_text: str) -> str | None:
     """Extract the 'SI Model & Vendor' (or legacy 'AI Model & Vendor') attribution string from review markdown if present."""
     match = _MODEL_VENDOR_RE.search(markdown_text)
@@ -770,6 +848,7 @@ def build_pending_review_payload(
     anchor line. Only when no right-side diff hunks exist do they fall back to the
     top-level review summary body.
     """
+    validate_model_name(model_name)
     mcp_commit = mcp_commit_hash or get_mcp_server_commit_hash()
     commit_ref = (
         f"[{mcp_commit[:8]}](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/{mcp_commit})"

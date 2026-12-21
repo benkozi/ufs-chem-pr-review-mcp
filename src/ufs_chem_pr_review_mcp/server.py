@@ -51,6 +51,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
     parse_review_model_attribution,
     parse_review_overview,
     parse_review_submodule_ci_status,
+    validate_model_name,
 )
 from ufs_chem_pr_review_mcp.models.mcp_tools import (
     DatabaseUnavailableResponse,
@@ -791,6 +792,21 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
                 }
             )
 
+        effective_vendor = model_vendor
+        effective_model = model_name
+        if not effective_vendor and not effective_model and extracted_model_attr:
+            effective_model = extracted_model_attr
+        try:
+            validate_model_name(effective_model)
+        except ValueError as e:
+            return json.dumps(
+                {
+                    "error": "Invalid model_name",
+                    "message": str(e),
+                },
+                indent=2,
+            )
+
         if db is not None and not db.read_only:
             inserted, updated, summaries = db.record_local_review_comments(
                 repo_name=target_repo,
@@ -841,10 +857,6 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
                     except Exception:
                         pass
 
-            effective_vendor = model_vendor
-            effective_model = model_name
-            if not effective_vendor and not effective_model and extracted_model_attr:
-                effective_model = extracted_model_attr
             effective_haiku = haiku if haiku is not None else extracted_haiku
             effective_overview = (
                 overview if overview is not None else extracted_overview

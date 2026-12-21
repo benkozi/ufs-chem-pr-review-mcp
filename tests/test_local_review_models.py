@@ -21,6 +21,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
     parse_review_model_attribution,
     parse_review_overview,
     parse_review_submodule_ci_status,
+    validate_model_name,
 )
 
 
@@ -427,7 +428,7 @@ def test_build_pending_review_payload_includes_model_and_vendor() -> None:
         [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
         mcp_commit_hash=sha,
         model_vendor="Google DeepMind",
-        model_name="Gemini",
+        model_name="Gemini 2.5 Pro",
         thinking_effort="Medium",
         executive_summary=[
             "**Verdict**: REQUEST CHANGES",
@@ -440,12 +441,12 @@ def test_build_pending_review_payload_includes_model_and_vendor() -> None:
     )
     assert payload.body is not None
     assert (
-        "*SI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)*"
+        "*SI Model & Vendor: Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)*"
         in payload.body
     )
     assert "*\n*SI Model & Vendor:" in payload.body
     assert (
-        "*SI Model & Vendor: Google DeepMind / Gemini (Thinking Effort: Medium)*\n"
+        "*SI Model & Vendor: Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)*\n"
         "*Pending code review (1 inline diff comment(s), 0 file/out-of-diff finding(s)).*"
         in payload.body
     )
@@ -465,7 +466,7 @@ def test_build_pending_review_payload_includes_model_and_vendor() -> None:
         "- **Verdict**: REQUEST CHANGES\n"
         "- **Target Repo & PR**: [NOAA-EMC/HELM#39](https://github.com/NOAA-EMC/HELM/pull/39)\n"
         "- **Pinned Revision**: `c3f9e75..dbe8592` (120 changed files)\n"
-        "- **SI Model & Vendor**: Google DeepMind / Gemini (Thinking Effort: Medium)\n"
+        "- **SI Model & Vendor**: Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)\n"
         "- **Lines Removable (Ponytail)**: ~76 lines\n"
         "- **Findings Summary**: 0 P0, 2 P1, 2 P2, 2 P3\n"
         "- **High-Level Takeaway**: Core kernels are solid; fix bicubic discovery and Dask serialization.\n"
@@ -473,7 +474,7 @@ def test_build_pending_review_payload_includes_model_and_vendor() -> None:
     )
     assert (
         parse_review_model_attribution(md)
-        == "Google DeepMind / Gemini (Thinking Effort: Medium)"
+        == "Google DeepMind / Gemini 2.5 Pro (Thinking Effort: Medium)"
     )
     extracted_bullets = parse_review_executive_summary(md)
     assert len(extracted_bullets) == 5
@@ -512,11 +513,11 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
     p_name = build_pending_review_payload(
         comment,
         mcp_commit_hash=sha,
-        model_name="Gemini",
+        model_name="Gemini 2.5 Pro",
         executive_summary="# Ignored Heading\n- First bullet\n* Second bullet\n",
     )
     assert p_name.body is not None
-    assert "*SI Model & Vendor: Gemini*\n*Pending code review" in p_name.body
+    assert "*SI Model & Vendor: Gemini 2.5 Pro*\n*Pending code review" in p_name.body
     assert "<br>" not in p_name.body
     assert "- First bullet\n- Second bullet" in p_name.body
 
@@ -542,6 +543,55 @@ def test_build_pending_review_payload_model_attribution_and_string_summary() -> 
         in p_effort.body
     )
     assert "<br>" not in p_effort.body
+
+
+@pytest.mark.parametrize(
+    "valid_name",
+    [
+        None,
+        "",
+        "   ",
+        "Gemini 2.5 Pro",
+        "Gemini 4 Neon",
+        "Google / Gemini 4 Neon (Thinking Effort: Medium)",
+        "Google DeepMind / Gemini 2.5 Pro (Thinking Effort: High)",
+        "Claude Opus 4.6",
+        "GPT-5.4",
+    ],
+)
+def test_validate_model_name_accepts_specific_or_omitted_names(
+    valid_name: str | None,
+) -> None:
+    validate_model_name(valid_name)
+
+
+@pytest.mark.parametrize(
+    "generic_name",
+    [
+        "Gemini",
+        "Google Gemini",
+        "Google DeepMind Gemini",
+        "Google / Gemini (Thinking Effort: Medium)",
+        "Google DeepMind / Gemini (Thinking Effort: High)",
+        "Claude",
+        "Anthropic / Claude",
+        "OpenAI GPT",
+        "Unknown",
+        "(Thinking Effort: Medium)",
+        "/",
+    ],
+)
+def test_validate_model_name_rejects_generic_names(generic_name: str) -> None:
+    with pytest.raises(ValueError, match="too generic"):
+        validate_model_name(generic_name)
+
+    with pytest.raises(ValueError, match="too generic"):
+        build_pending_review_payload(
+            [LocalReviewCommentInput(path="a.F90", line=1, body="issue")],
+            mcp_commit_hash="ef332888632dd4d4afa20891a1319da37bfedf0f",
+            model_vendor="Google",
+            model_name=generic_name,
+        )
 
 
 def test_parse_review_submodule_ci_status_and_payload_rendering() -> None:
