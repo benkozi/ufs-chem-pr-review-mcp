@@ -734,6 +734,7 @@ async def test_readonly_external_db_allows_reads_and_skips_writes(
             "comments": [{"path": "chem/rates.F90", "line": 10, "body": "Fix kind"}],
             "payload_output_path": str(payload_path),
             "diff_text": "diff --git a/chem/rates.F90 b/chem/rates.F90\n--- a/chem/rates.F90\n+++ b/chem/rates.F90\n@@ -8,4 +8,4 @@\n+  x = 1.0\n",
+            "model_name": "Gemini 2.5 Pro",
         },
     )
     rec_data = json.loads(_tool_text(rec_res))

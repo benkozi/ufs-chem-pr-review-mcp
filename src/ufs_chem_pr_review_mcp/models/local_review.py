@@ -541,6 +541,86 @@ _MODEL_VENDOR_RE = re.compile(
 )
 
 
+_THINKING_EFFORT_SUFFIX_RE = re.compile(
+    r"\(\s*thinking\s+effort\s*:[^)]*\)",
+    re.IGNORECASE,
+)
+
+_VENDOR_PREFIXES: tuple[str, ...] = (
+    "google deepmind ",
+    "github ",
+    "anthropic ",
+    "google ",
+    "openai ",
+    "meta ",
+    "xai ",
+)
+
+_GENERIC_MODEL_NAMES: frozenset[str] = frozenset(
+    {
+        "ai",
+        "anthropic",
+        "chatgpt",
+        "claude",
+        "copilot",
+        "deepseek",
+        "gemini",
+        "google",
+        "google deepmind",
+        "gpt",
+        "grok",
+        "llama",
+        "llm",
+        "meta",
+        "mistral",
+        "n/a",
+        "openai",
+        "qwen",
+        "tbd",
+        "unknown",
+        "xai",
+    }
+)
+
+
+def validate_model_name(model_name: str | None) -> str:
+    """Validate that model_name is non-empty and specifies a concrete model version/variant.
+
+    Rejects ``None``, blank strings, bare model family names (e.g. ``'Gemini'``,
+    ``'Claude'``, ``'GPT'``), vendor-prefixed bare family names (e.g.
+    ``'Google Gemini'``, ``'Google / Gemini (Thinking Effort: Medium)'``), and
+    placeholders (e.g. ``'Unknown'``, ``'TBD'``).
+    """
+    if model_name is None or not model_name.strip():
+        raise ValueError(
+            "model_name is required and cannot be empty. "
+            "Specify the exact model version or variant (e.g. 'Gemini 2.5 Pro', "
+            "'Gemini 4 Neon', 'Claude Opus 4.6', 'GPT-5.4')."
+        )
+    raw = model_name.strip()
+
+    cleaned = _THINKING_EFFORT_SUFFIX_RE.sub("", raw).strip()
+    if "/" in cleaned:
+        segments = [seg.strip() for seg in cleaned.split("/") if seg.strip()]
+        candidate = segments[-1] if segments else ""
+    else:
+        candidate = cleaned
+
+    normalized = " ".join(candidate.lower().split())
+    for prefix in _VENDOR_PREFIXES:
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix) :].strip()
+            break
+
+    if not normalized or normalized in _GENERIC_MODEL_NAMES:
+        raise ValueError(
+            f"model_name '{raw}' is too generic (bare model family or placeholder). "
+            "Specify the exact model version or variant (e.g. 'Gemini 2.5 Pro', "
+            "'Gemini 4 Neon', 'Claude Opus 4.6', 'GPT-5.4')."
+        )
+    return raw
+
+
 def parse_review_model_attribution(markdown_text: str) -> str | None:
     """Extract the 'SI Model & Vendor' (or legacy 'AI Model & Vendor') attribution string from review markdown if present."""
     match = _MODEL_VENDOR_RE.search(markdown_text)
@@ -753,7 +833,8 @@ def build_pending_review_payload(
     commit_id: str | None = None,
     mcp_commit_hash: str | None = None,
     model_vendor: str | None = None,
-    model_name: str | None = None,
+    *,
+    model_name: str,
     thinking_effort: str | None = None,
     haiku: str | None = None,
     overview: str | None = None,
@@ -770,6 +851,7 @@ def build_pending_review_payload(
     anchor line. Only when no right-side diff hunks exist do they fall back to the
     top-level review summary body.
     """
+    validated_model_name = validate_model_name(model_name)
     mcp_commit = mcp_commit_hash or get_mcp_server_commit_hash()
     commit_ref = (
         f"[{mcp_commit[:8]}](https://github.com/benkozi/ufs-chem-pr-review-mcp/commit/{mcp_commit})"
@@ -923,29 +1005,20 @@ def build_pending_review_payload(
             )
         )
 
-    if model_vendor and model_name:
-        base_model_attr = f"{model_vendor.strip()} / {model_name.strip()}"
-    elif model_name:
-        base_model_attr = model_name.strip()
-    elif model_vendor:
-        base_model_attr = model_vendor.strip()
+    if model_vendor and model_vendor.strip():
+        base_model_attr = f"{model_vendor.strip()} / {validated_model_name}"
     else:
-        base_model_attr = ""
+        base_model_attr = validated_model_name
 
-    if base_model_attr:
-        if (
-            thinking_effort
-            and thinking_effort.strip()
-            and "thinking effort" not in base_model_attr.lower()
-        ):
-            base_model_attr = (
-                f"{base_model_attr} (Thinking Effort: {thinking_effort.strip()})"
-            )
-        model_line = f"*SI Model & Vendor: {base_model_attr}*"
-    elif thinking_effort and thinking_effort.strip():
-        model_line = f"*SI Model & Vendor: Thinking Effort: {thinking_effort.strip()}*"
-    else:
-        model_line = ""
+    if (
+        thinking_effort
+        and thinking_effort.strip()
+        and "thinking effort" not in base_model_attr.lower()
+    ):
+        base_model_attr = (
+            f"{base_model_attr} (Thinking Effort: {thinking_effort.strip()})"
+        )
+    model_line = f"*SI Model & Vendor: {base_model_attr}*"
 
     provenance_line = (
         f"*Machine-generated comments by "
@@ -955,10 +1028,7 @@ def build_pending_review_payload(
         f"*Pending code review ({len(inline_comments)} inline diff comment(s), "
         f"{len(out_of_diff_notes)} file/out-of-diff finding(s)).*"
     )
-    header_lines = [provenance_line]
-    if model_line:
-        header_lines.append(model_line)
-    header_lines.append(pending_line)
+    header_lines = [provenance_line, model_line, pending_line]
     summary_parts = ["\n".join(header_lines)]
     clean_haiku = _normalize_haiku(haiku)
     if clean_haiku:

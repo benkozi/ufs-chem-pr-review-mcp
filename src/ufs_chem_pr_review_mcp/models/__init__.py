@@ -29,6 +29,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
     generate_synthetic_node_id,
     parse_diff_right_ranges,
     parse_review_markdown_findings,
+    validate_model_name,
 )
 from ufs_chem_pr_review_mcp.models.mcp_tools import (
     BaseEvaluateInput,
@@ -101,4 +102,5 @@ __all__ = [
     "parse_diff_right_ranges",
     "parse_github_pr_url",
     "parse_review_markdown_findings",
+    "validate_model_name",
 ]
