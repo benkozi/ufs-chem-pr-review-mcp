@@ -420,7 +420,7 @@ When performing a code review, verify that tests are a deliberate part of the ch
 - **Independence and determinism**: no order dependence, no wall-clock or network reliance, fixed seeds for randomness, temporary files in a scratch directory
 - **Mock at the boundary**: mock external services and filesystems; never mock the logic under test
 - **Numerical honesty**: compare floating-point results with a documented tolerance (`rtol`/`atol`) or bit-reproducibility against a baseline — never with `==`
-- **Parallel and accelerator parity**: results must match between the serial build and the threaded/MPI/GPU build, and across rank and thread counts
+- **Parallel and accelerator parity**: when supported, compare results between the serial build and the threaded/MPI/GPU build and across rank and thread counts using appropriate tolerances
 - **CI enforcement**: tests run in CI on every supported compiler/interpreter version, with warnings-as-errors and, where feasible, a sanitizer build; a failing test blocks merge
 
 ### Examples
