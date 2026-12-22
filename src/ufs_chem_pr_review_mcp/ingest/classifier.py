@@ -17,18 +17,109 @@ CPP_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-# Category keywords mapping
+# Explicit tag-to-category mapping for `- **Tag**:` bullets in review reports.
+_TAG_CATEGORY_RULES: list[tuple[ReviewCategory, tuple[str, ...]]] = [
+    (
+        ReviewCategory.OVERENGINEERING,
+        (
+            "delete",
+            "deduplicate",
+            "shrink",
+            "yagni",
+            "ponytail",
+            "stdlib",
+            "simplification",
+            "overengineering",
+            "over-engineering",
+            "dead-code",
+        ),
+    ),
+    (
+        ReviewCategory.CHEMISTRY_PHYSICS,
+        ("physics", "chemistry", "units", "kinetics", "stoichiometry"),
+    ),
+    (
+        ReviewCategory.ESMF_NUOPC,
+        ("esmf", "nuopc", "cap", "coupling"),
+    ),
+    (
+        ReviewCategory.CONCURRENCY_HPC,
+        ("concurrency", "hpc", "openmp", "mpi", "kokkos", "gpu", "threading"),
+    ),
+    (
+        ReviewCategory.BUILD_PACKAGING,
+        ("build", "cmake", "docker", "packaging", "ci", "workflow", "submodules"),
+    ),
+    (
+        ReviewCategory.STYLE_DOCS,
+        ("docs", "documentation", "style", "nit", "formatting", "typo", "governance"),
+    ),
+    (
+        ReviewCategory.CORRECTNESS,
+        (
+            "correctness",
+            "defect",
+            "bug",
+            "validation",
+            "verification",
+            "error-handling",
+            "stateful-pipeline",
+            "edge-case",
+            "security",
+            "architecture",
+            "fortran",
+            "cpp",
+            "python",
+            "bash",
+        ),
+    ),
+]
+
+# Structured finding header prefixes (e.g., "**Simplification: ...**", "**Validation: ...**")
+# preserved inside stored local-review comment bodies after `- **Tag**:` is stripped.
+_STRUCTURED_HEADER_RE = re.compile(
+    r"(?m)^\*\*([A-Za-z][A-Za-z0-9 /\-]{1,32}):\s",
+)
+
+_STRUCTURED_HEADER_MAP: dict[str, ReviewCategory] = {
+    "ponytail": ReviewCategory.OVERENGINEERING,
+    "simplification": ReviewCategory.OVERENGINEERING,
+    "over-engineering": ReviewCategory.OVERENGINEERING,
+    "dead code": ReviewCategory.OVERENGINEERING,
+    "physics": ReviewCategory.CHEMISTRY_PHYSICS,
+    "chemistry": ReviewCategory.CHEMISTRY_PHYSICS,
+    "esmf": ReviewCategory.ESMF_NUOPC,
+    "nuopc": ReviewCategory.ESMF_NUOPC,
+    "concurrency": ReviewCategory.CONCURRENCY_HPC,
+    "hpc": ReviewCategory.CONCURRENCY_HPC,
+    "performance": ReviewCategory.CONCURRENCY_HPC,
+    "build": ReviewCategory.BUILD_PACKAGING,
+    "ci": ReviewCategory.BUILD_PACKAGING,
+    "cmake": ReviewCategory.BUILD_PACKAGING,
+    "documentation": ReviewCategory.STYLE_DOCS,
+    "docs": ReviewCategory.STYLE_DOCS,
+    "governance": ReviewCategory.STYLE_DOCS,
+    "style": ReviewCategory.STYLE_DOCS,
+    "nit": ReviewCategory.STYLE_DOCS,
+    "correctness": ReviewCategory.CORRECTNESS,
+    "validation": ReviewCategory.CORRECTNESS,
+    "verification": ReviewCategory.CORRECTNESS,
+    "error handling": ReviewCategory.CORRECTNESS,
+    "bug": ReviewCategory.CORRECTNESS,
+    "security": ReviewCategory.CORRECTNESS,
+    "defect": ReviewCategory.CORRECTNESS,
+}
+
+# Category keywords mapping (fallback when no explicit tag or structured header is present)
 CATEGORY_RULES: list[tuple[ReviewCategory, list[str]]] = [
     (
         ReviewCategory.CHEMISTRY_PHYSICS,
         [
-            "unit",
             "ppm",
             "ppb",
             "kg/kg",
             "molar",
             "molecular weight",
-            "mw",
             "emission",
             "aerosol",
             "photolysis",
@@ -164,18 +255,88 @@ def detect_language(file_path: str, content: str | None = None) -> SupportedLang
     return SupportedLanguage.UNKNOWN
 
 
+_NON_PHYSICS_EXTENSIONS = frozenset(
+    {".md", ".markdown", ".yml", ".yaml", ".json", ".toml", ".cmake", ".sh", ".bash"}
+)
+_PHYSICS_STRONG_KEYWORDS = (
+    "ppm",
+    "ppb",
+    "kg/kg",
+    "molar",
+    "molecular weight",
+    "photolysis",
+    "stoichiometry",
+    "half-life",
+    "reaction rate",
+    "mixing ratio",
+)
+_MW_WORD_RE = re.compile(r"\bmw\b")
+_UNIT_CONVERSION_RE = re.compile(r"\bunit(?:s)?\s+(?:conversion|mismatch|scaling)\b")
+
+
+def classify_tag(tag_text: str | None) -> ReviewCategory | None:
+    """Map an explicit review `- **Tag**:` value to a canonical ReviewCategory."""
+    if not tag_text:
+        return None
+    cleaned = tag_text.strip().strip("`").strip("[]").lower()
+    if not cleaned:
+        return None
+    tokens = [tok.strip() for tok in re.split(r"[/,|]+", cleaned) if tok.strip()]
+    for category, slugs in _TAG_CATEGORY_RULES:
+        if any(tok in slugs for tok in tokens):
+            return category
+    return None
+
+
+def _classify_structured_header(body: str) -> ReviewCategory | None:
+    """Map a structured Review Comment Template header (e.g. '**Validation: ...**') to a category."""
+    for match in _STRUCTURED_HEADER_RE.finditer(body):
+        header_key = " ".join(match.group(1).strip().lower().split())
+        if header_key in _STRUCTURED_HEADER_MAP:
+            return _STRUCTURED_HEADER_MAP[header_key]
+    return None
+
+
 def classify_comment(
-    body: str, has_diff_followup: bool = False
+    body: str,
+    has_diff_followup: bool = False,
+    *,
+    path: str | None = None,
+    tag: str | None = None,
 ) -> tuple[ReviewCategory, int]:
     """Classify review comment into ReviewCategory and criticality rating (1 to 5)."""
     lower = body.lower()
 
-    # Determine category
-    assigned_category = ReviewCategory.STYLE_DOCS
-    for category, keywords in CATEGORY_RULES:
-        if any(kw in lower for kw in keywords):
-            assigned_category = category
-            break
+    # 1. Explicit `- **Tag**:` wins when provided
+    assigned_category = classify_tag(tag)
+
+    # 2. Structured finding header (e.g. "**Validation: ...**") in stored local-review bodies
+    if assigned_category is None:
+        assigned_category = _classify_structured_header(body)
+
+    # 3. Keyword fallback
+    if assigned_category is None:
+        assigned_category = ReviewCategory.STYLE_DOCS
+        suffix = Path(path).suffix.lower() if path else ""
+        non_physics_doc = suffix in _NON_PHYSICS_EXTENSIONS or suffix == ".py"
+
+        for category, keywords in CATEGORY_RULES:
+            if category == ReviewCategory.CHEMISTRY_PHYSICS:
+                has_strong = (
+                    any(kw in lower for kw in _PHYSICS_STRONG_KEYWORDS)
+                    or bool(_MW_WORD_RE.search(lower))
+                    or bool(_UNIT_CONVERSION_RE.search(lower))
+                )
+                if has_strong:
+                    assigned_category = category
+                    break
+                if not non_physics_doc and any(kw in lower for kw in keywords):
+                    assigned_category = category
+                    break
+                continue
+            if any(kw in lower for kw in keywords):
+                assigned_category = category
+                break
 
     # Determine criticality
     # Blocker: crash, segfault, invalid physics/chemistry, data corruption

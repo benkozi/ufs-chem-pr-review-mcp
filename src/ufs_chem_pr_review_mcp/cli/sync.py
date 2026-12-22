@@ -7,6 +7,7 @@ from pathlib import Path
 from ufs_chem_pr_review_mcp.config import (
     RepoConfig,
     Settings,
+    is_cloud_synced_path,
     load_repositories_config,
 )
 from ufs_chem_pr_review_mcp.db.pruning import prune_database
@@ -207,6 +208,24 @@ def main(argv: list[str] | None = None) -> int:
         default="INFO",
         help="Logging level: DEBUG, INFO, WARNING, ERROR.",
     )
+    parser.add_argument(
+        "--reclassify",
+        action="store_true",
+        default=False,
+        help="Re-run offline category classification across all stored rows in the database (no GitHub API calls).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview changes without modifying the database (used with --reclassify).",
+    )
+    parser.add_argument(
+        "--allow-cloud-write",
+        action="store_true",
+        default=False,
+        help="Allow mutating a SQLite database located inside a cloud-synced folder (Dropbox, Google Drive, OneDrive).",
+    )
 
     args = parser.parse_args(argv)
     if args.max_prs is not None and args.max_prs < 1:
@@ -220,6 +239,44 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_logging(level=args.log_level)
     settings = Settings()
+
+    if args.reclassify:
+        raw_reclass_path = args.db or settings.db_path
+        if raw_reclass_path is None:
+            logger.error(
+                "No database path provided. Pass --db <path> or set UFS_PR_REVIEW_DB_PATH."
+            )
+            sys.exit(1)
+        reclass_path = raw_reclass_path.expanduser()
+        if not reclass_path.is_file():
+            logger.error("Database file does not exist: %s.", reclass_path)
+            sys.exit(1)
+        if (
+            not args.dry_run
+            and is_cloud_synced_path(reclass_path)
+            and not args.allow_cloud_write
+        ):
+            logger.error(
+                "Refusing to mutate a live cloud-synced SQLite database in place: %s. "
+                "Copy it to a local path first, run --reclassify there, and atomically replace it "
+                "(or pass --allow-cloud-write to override).",
+                reclass_path,
+            )
+            return 1
+        db = ReviewDatabase(
+            reclass_path, read_only=args.dry_run, create_if_missing=False
+        )
+        summary = db.reclassify_comments(dry_run=args.dry_run)
+        mode_label = "DRY RUN" if summary.dry_run else "APPLIED"
+        logger.info(
+            "Reclassification (%s): scanned %d rows, %d changed.",
+            mode_label,
+            summary.total_scanned,
+            summary.changed_count,
+        )
+        for transition, count in summary.transitions.items():
+            logger.info("  %s: %d", transition, count)
+        return 0
 
     cfg_path = args.config
     if not cfg_path.exists():

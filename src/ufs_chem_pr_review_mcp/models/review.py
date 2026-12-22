@@ -101,3 +101,31 @@ class PullRequestRecord(BaseModel):
     base_sha: str = Field(description="Base commit SHA of the PR")
     head_sha: str = Field(description="Head commit SHA of the PR")
     indexed_at: datetime = Field(description="Timestamp when indexed locally")
+
+
+class ReclassifySummary(BaseModel):
+    """Summary of an offline database category reclassification pass."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    total_scanned: int = Field(
+        ge=0, description="Total review comment rows inspected during reclassification"
+    )
+    changed_count: int = Field(
+        ge=0, description="Number of rows whose category changed"
+    )
+    dry_run: bool = Field(
+        description="Whether reclassification ran in read-only dry-run mode without writing"
+    )
+    before_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Comment counts per category before reclassification",
+    )
+    after_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Comment counts per category after reclassification",
+    )
+    transitions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Transition counts formatted as '<old_category> -> <new_category>'",
+    )

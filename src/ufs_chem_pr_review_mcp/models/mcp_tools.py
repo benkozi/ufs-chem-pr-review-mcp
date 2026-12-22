@@ -193,6 +193,50 @@ class DatabaseUnavailableResponse(BaseModel):
     )
 
 
+class ChangedFileSummary(BaseModel):
+    """Summary metadata for a single file modified in a pull request."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str = Field(description="Repository-relative file path")
+    status: str = Field(
+        default="modified",
+        description="GitHub file change status (added, modified, removed, renamed)",
+    )
+    additions: int = Field(default=0, ge=0, description="Number of lines added")
+    deletions: int = Field(default=0, ge=0, description="Number of lines deleted")
+
+
+class SubmoduleCiEntry(BaseModel):
+    """CI status summary for a single recursively updated git submodule pointer."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    submodule_path: str = Field(
+        description="Relative path of the updated submodule (e.g. 'extern/CECE' or 'extern/CECE/extern/helm')"
+    )
+    depth: int = Field(
+        ge=1, description="Recursion depth (1 for direct PR submodule, 2+ for nested)"
+    )
+    repo: str = Field(
+        description="Resolved GitHub repository in 'owner/repo' format (or raw URL if non-GitHub)"
+    )
+    old_sha: str | None = Field(
+        default=None, description="Previous 40-char submodule commit SHA, if any"
+    )
+    new_sha: str = Field(description="Updated 40-char submodule commit SHA")
+    ci_running: bool = Field(
+        default=False,
+        description="Whether any check-run, workflow run, or commit status is currently queued or in progress",
+    )
+    ci_running_count: int = Field(
+        default=0, ge=0, description="Number of currently running or queued CI jobs"
+    )
+    ci_status_summary: str = Field(
+        description="Human-readable CI status summary (e.g. 'PASSED (4/4)', 'NO CI', 'UNREACHABLE (...)')"
+    )
+
+
 class ReviewContextResponse(BaseModel):
     """Structured context payload served by evaluate_pr and evaluate_diff."""
 
@@ -202,12 +246,34 @@ class ReviewContextResponse(BaseModel):
     pr_number: int | None = Field(
         default=None, description="PR number, if evaluated from GitHub"
     )
+    base_sha: str | None = Field(
+        default=None, description="Pinned base commit SHA of the pull request"
+    )
+    head_sha: str | None = Field(
+        default=None, description="Pinned head commit SHA of the pull request"
+    )
     review_mode: ReviewMode = Field(description="Review mode requested")
     database_enabled: bool = Field(
         default=True,
         description="Whether historical review precedent lookup was backed by an active SQLite database",
     )
+    db_path: str | None = Field(
+        default=None,
+        description="Resolved path to the active SQLite review database, if configured",
+    )
+    latest_indexed_at: str | None = Field(
+        default=None,
+        description="Latest indexed review comment timestamp for the target repository",
+    )
+    is_cloud_synced: bool = Field(
+        default=False,
+        description="Whether the configured SQLite database resides in a live cloud-synced directory",
+    )
     touched_files: list[str] = Field(description="List of files modified in the PR")
+    changed_files: list[ChangedFileSummary] = Field(
+        default_factory=list,
+        description="Structured per-file change metadata (status, additions, deletions)",
+    )
     detected_languages: list[SupportedLanguage] = Field(
         description="Languages touched in this diff"
     )
@@ -227,11 +293,23 @@ class ReviewContextResponse(BaseModel):
     )
     diff_text: str | None = Field(
         default=None,
-        description="Normalized unified diff text of the evaluated changes",
+        description="Normalized unified diff text of the evaluated changes (None when include_diff=False)",
+    )
+    diff_output_path: str | None = Field(
+        default=None,
+        description="Path where the raw PR diff was written on disk when diff_output_path was requested",
     )
     existing_pr_comments: list[ExistingPrComment] = Field(
         default_factory=list,
         description="Existing live PR review comments, issue discussions, and pending drafts",
+    )
+    submodule_ci_entries: list[SubmoduleCiEntry] = Field(
+        default_factory=list,
+        description="Recursively checked CI status entries for updated git submodules",
+    )
+    submodule_ci_markdown: str | None = Field(
+        default=None,
+        description="Ready-to-paste markdown table for the Updated Submodule CI Status section",
     )
     critical_summary_prompt: str = Field(
         description="Instructions for the client LLM on synthesizing these findings into the critical summary"

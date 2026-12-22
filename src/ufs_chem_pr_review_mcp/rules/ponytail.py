@@ -6,9 +6,21 @@ from ufs_chem_pr_review_mcp.models.common import SupportedLanguage
 from ufs_chem_pr_review_mcp.models.mcp_tools import PonytailFinding
 from ufs_chem_pr_review_mcp.models.patch import CodePatch
 
-# Regex patterns for diff additions
+# Regex patterns for diff additions — require code-like syntax so prose comments
+# (e.g., "# for anything run outside a build tree.") are not misclassified as dead code.
 COMMENTED_CODE_RE = re.compile(
-    r"^\+\s*(!|#|//)\s*(call\s+|def\s+|x\s*=|y\s*=|if\s+|do\s+|for\s+)", re.IGNORECASE
+    r"^\+\s*(!|#|//)\s*("
+    r"call\s+[a-zA-Z_]\w*\s*\(|"
+    r"def\s+[a-zA-Z_]\w*\s*\(|"
+    r"[a-zA-Z_]\w*\s*=\s*[^=]|"
+    r"if\s*\(|"
+    r"if\s+.+(?::|\bthen\b|==|!=|<=|>=)|"
+    r"do\s+[a-zA-Z_]\w*\s*=|"
+    r"do\s+while\s*\(|"
+    r"for\s+[a-zA-Z_]\w*\s+(?:in\b|=)|"
+    r"for\s*\("
+    r")",
+    re.IGNORECASE,
 )
 CUSTOM_MIN_RE = re.compile(
     r"^\+\s*(def\s+custom_min|function\s+custom_min)", re.IGNORECASE

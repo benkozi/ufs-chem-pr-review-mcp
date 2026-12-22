@@ -49,6 +49,20 @@ EE2_MISSING_FATAL_RE = re.compile(
 )
 
 
+def _strip_fortran_comment(line_content: str) -> str:
+    """Strip an unquoted Fortran comment (from the first unquoted '!') from a line."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(line_content):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "!" and not in_single and not in_double:
+            return line_content[:idx]
+    return line_content
+
+
 def evaluate_ufs_chem_rules(
     file_path: str,
     diff_hunk: str,
@@ -75,6 +89,12 @@ def evaluate_ufs_chem_rules(
 
         if line.startswith("+"):
             content = line[1:]
+            fortran_code = (
+                _strip_fortran_comment(content)
+                if language == SupportedLanguage.FORTRAN
+                else content
+            )
+            fortran_code_line = f"+{fortran_code}"
 
             if is_workflow_file:
                 trimmed = content.strip()
@@ -90,9 +110,9 @@ def evaluate_ufs_chem_rules(
 
             # 1. Fortran single-precision literal
             if language == SupportedLanguage.FORTRAN:
-                m_lit = SINGLE_PREC_RE.search(line)
+                m_lit = SINGLE_PREC_RE.search(fortran_code_line)
                 if m_lit and not any(
-                    x in line for x in ["_rk", "_r8", "d0", "D0", "stat="]
+                    x in fortran_code_line for x in ["_rk", "_r8", "d0", "D0", "stat="]
                 ):
                     num = m_lit.group(1)
                     repl = f"{num}_rk"
@@ -120,9 +140,9 @@ def evaluate_ufs_chem_rules(
 
             # 2. Allocate without stat= checks
             if language == SupportedLanguage.FORTRAN and ALLOCATE_NO_STAT_RE.search(
-                line
+                fortran_code_line
             ):
-                if "stat=" not in line.lower():
+                if "stat=" not in fortran_code_line.lower():
                     replacement_line = content.rstrip()
                     if replacement_line.endswith(")"):
                         replacement_line = (
@@ -151,7 +171,9 @@ def evaluate_ufs_chem_rules(
                     )
 
             # 3. ESMF_StateGet without error check
-            if language == SupportedLanguage.FORTRAN and ESMF_STATE_GET_RE.search(line):
+            if language == SupportedLanguage.FORTRAN and ESMF_STATE_GET_RE.search(
+                fortran_code_line
+            ):
                 findings.append(
                     DomainFinding(
                         file_path=file_path,
@@ -167,7 +189,7 @@ def evaluate_ufs_chem_rules(
                 )
 
             # 4. Chemistry unit conversion without molecular weight
-            if UNIT_CONV_RE.search(line):
+            if UNIT_CONV_RE.search(fortran_code_line):
                 findings.append(
                     DomainFinding(
                         file_path=file_path,
@@ -184,7 +206,7 @@ def evaluate_ufs_chem_rules(
 
             # 5. Fortran legacy precision types (Flux Protocol)
             if language == SupportedLanguage.FORTRAN:
-                m_leg = LEGACY_PREC_RE.search(line)
+                m_leg = LEGACY_PREC_RE.search(fortran_code_line)
                 if m_leg:
                     matched = m_leg.group(1)
                     repl = "real(sp)" if "4" in matched else "real(wp)"
@@ -245,7 +267,7 @@ def evaluate_ufs_chem_rules(
             if language == SupportedLanguage.FORTRAN and not any(
                 k in file_path.lower() for k in ["app/", "test/", "tests/", "driver"]
             ):
-                if FORTRAN_IO_RE.search(line):
+                if FORTRAN_IO_RE.search(fortran_code_line):
                     findings.append(
                         DomainFinding(
                             file_path=file_path,
@@ -396,7 +418,7 @@ def evaluate_ufs_chem_rules(
 
             # 15. Fortran exact floating-point equality
             if language == SupportedLanguage.FORTRAN:
-                if FORTRAN_EXACT_FLOAT_RE.search(line):
+                if FORTRAN_EXACT_FLOAT_RE.search(fortran_code_line):
                     findings.append(
                         DomainFinding(
                             file_path=file_path,

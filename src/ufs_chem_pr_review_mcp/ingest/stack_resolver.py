@@ -8,6 +8,7 @@ from typing import Any
 from ufs_chem_pr_review_mcp.ingest.client import GitHubApiError, GitHubClient
 from ufs_chem_pr_review_mcp.logs import get_logger
 from ufs_chem_pr_review_mcp.models.github import parse_github_pr_url
+from ufs_chem_pr_review_mcp.models.mcp_tools import SubmoduleCiEntry
 from ufs_chem_pr_review_mcp.models.stack import (
     ResolutionMethod,
     StackManifest,
@@ -108,6 +109,168 @@ def extract_updated_submodules(
         if filename:
             updates.append((filename, old_sha, new_sha))
     return updates
+
+
+_RUNNING_STATUSES = frozenset(
+    {"queued", "in_progress", "waiting", "pending", "requested"}
+)
+
+
+def _summarize_commit_ci(
+    client: GitHubClient, repo: str, commit_sha: str
+) -> tuple[bool, int, str]:
+    """Query check-runs, workflow runs, and legacy commit statuses for a commit SHA."""
+    try:
+        check_runs = client.get_commit_check_runs(repo, commit_sha)
+        workflow_runs = client.get_commit_workflow_runs(repo, commit_sha)
+        commit_status = client.get_commit_status(repo, commit_sha)
+    except GitHubApiError as exc:
+        return False, 0, f"UNREACHABLE ({exc})"
+
+    legacy_statuses = commit_status.get("statuses")
+    legacy_list = legacy_statuses if isinstance(legacy_statuses, list) else []
+
+    running_count = sum(
+        1 for r in check_runs if str(r.get("status", "")).lower() in _RUNNING_STATUSES
+    ) + sum(
+        1
+        for r in workflow_runs
+        if str(r.get("status", "")).lower() in _RUNNING_STATUSES
+    )
+    legacy_pending = sum(
+        1 for s in legacy_list if str(s.get("state", "")).lower() == "pending"
+    )
+    total_running = running_count + legacy_pending
+
+    passed = sum(
+        1
+        for r in check_runs
+        if str(r.get("conclusion", "")).lower() in {"success", "neutral", "skipped"}
+    ) + sum(1 for s in legacy_list if str(s.get("state", "")).lower() == "success")
+    failed = sum(
+        1
+        for r in check_runs
+        if str(r.get("conclusion", "")).lower()
+        in {"failure", "timed_out", "cancelled", "action_required"}
+    ) + sum(
+        1
+        for s in legacy_list
+        if str(s.get("state", "")).lower() in {"failure", "error"}
+    )
+
+    total_items = len(check_runs) + len(workflow_runs) + len(legacy_list)
+    if total_items == 0:
+        return False, 0, "NO CI — 0 check-runs, 0 workflow runs, 0 commit statuses"
+    if total_running > 0:
+        return (
+            True,
+            total_running,
+            f"RUNNING — {total_running} in progress, {passed} passed, {failed} failed",
+        )
+    if failed > 0:
+        return False, 0, f"FAILED — {failed} failed, {passed} passed"
+    return False, 0, f"PASSED — {passed}/{passed} checks passed"
+
+
+def collect_submodule_ci_status(
+    client: GitHubClient,
+    parent_repo: str,
+    parent_head_sha: str,
+    pr_files: list[dict[str, Any]],
+    *,
+    max_depth: int = 5,
+) -> list[SubmoduleCiEntry]:
+    """Recursively check CI status for all updated git submodule pointers."""
+    entries: list[SubmoduleCiEntry] = []
+    visited: set[tuple[str, str | None, str]] = set()
+    queue: deque[tuple[str, str, str, list[dict[str, Any]], int]] = deque(
+        [(parent_repo, parent_head_sha, "", pr_files, 1)]
+    )
+
+    while queue:
+        cur_repo, cur_sha, path_prefix, cur_files, depth = queue.popleft()
+        if depth > max_depth:
+            continue
+        updates = extract_updated_submodules(cur_files)
+        if not updates:
+            continue
+
+        try:
+            gitmodules_text = client.get_file_content(cur_repo, ".gitmodules", cur_sha)
+            gitmodules = parse_gitmodules(gitmodules_text)
+        except GitHubApiError:
+            gitmodules = {}
+
+        for sub_path, old_sha, new_sha in updates:
+            full_path = f"{path_prefix}/{sub_path}" if path_prefix else sub_path
+            url, _ = gitmodules.get(sub_path, ("", None))
+            sub_repo = resolve_github_repo_from_url(url, cur_repo) if url else None
+            if not sub_repo:
+                entries.append(
+                    SubmoduleCiEntry(
+                        submodule_path=full_path,
+                        depth=depth,
+                        repo=url or "unknown",
+                        old_sha=old_sha,
+                        new_sha=new_sha,
+                        ci_running=False,
+                        ci_running_count=0,
+                        ci_status_summary="UNREACHABLE (non-GitHub or missing .gitmodules entry)",
+                    )
+                )
+                continue
+
+            visit_key = (sub_repo.lower(), old_sha, new_sha)
+            if visit_key in visited:
+                continue
+            visited.add(visit_key)
+
+            ci_running, ci_running_count, summary = _summarize_commit_ci(
+                client, sub_repo, new_sha
+            )
+            entries.append(
+                SubmoduleCiEntry(
+                    submodule_path=full_path,
+                    depth=depth,
+                    repo=sub_repo,
+                    old_sha=old_sha,
+                    new_sha=new_sha,
+                    ci_running=ci_running,
+                    ci_running_count=ci_running_count,
+                    ci_status_summary=summary,
+                )
+            )
+
+            if old_sha and old_sha != new_sha and depth < max_depth:
+                try:
+                    comp = client.compare_commits(sub_repo, old_sha, new_sha)
+                    nested_files = comp.get("files")
+                    if isinstance(nested_files, list):
+                        queue.append(
+                            (sub_repo, new_sha, full_path, nested_files, depth + 1)
+                        )
+                except GitHubApiError:
+                    pass
+
+    return entries
+
+
+def format_submodule_ci_markdown(entries: list[SubmoduleCiEntry]) -> str:
+    """Format recursively checked submodule CI entries as a compact Markdown table."""
+    if not entries:
+        return "No submodules present or updated."
+    lines = [
+        "| Submodule (Depth) | Repo | Hash Update | CI Running? | CI Status Summary |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for e in entries:
+        old_short = e.old_sha[:7] if e.old_sha else "new"
+        new_short = e.new_sha[:7]
+        running_cell = f"Yes (`{e.ci_running_count}` running)" if e.ci_running else "No"
+        lines.append(
+            f"| `{e.submodule_path}` (L{e.depth}) | `{e.repo}` | `{old_short}..{new_short}` | {running_cell} | {e.ci_status_summary} |"
+        )
+    return "\n".join(lines)
 
 
 def extract_pr_links_from_body(body: str) -> dict[str, list[int]]:

@@ -24,6 +24,7 @@ from ufs_chem_pr_review_mcp.models.local_review import (
 )
 from ufs_chem_pr_review_mcp.models.review import (
     PullRequestRecord,
+    ReclassifySummary,
     ReviewCommentRecord,
 )
 
@@ -1202,6 +1203,79 @@ class ReviewDatabase:
             )
         finally:
             conn.close()
+
+    def get_latest_comment_timestamp(self, repo_name: str) -> str | None:
+        """Return the latest indexed review comment created_at timestamp for a repository."""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT MAX(c.created_at) AS latest
+                FROM review_comments c
+                JOIN pull_requests p ON c.pr_id = p.id
+                JOIN repositories r ON p.repo_id = r.id
+                WHERE LOWER(r.name) = LOWER(?);
+                """,
+                (repo_name,),
+            )
+            row = cursor.fetchone()
+            return str(row["latest"]) if row and row["latest"] else None
+        finally:
+            conn.close()
+
+    def reclassify_comments(self, *, dry_run: bool = False) -> ReclassifySummary:
+        """Re-run comment category classification across all stored rows in a single transaction."""
+        from ufs_chem_pr_review_mcp.ingest.classifier import classify_comment
+
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, path, body, category, has_diff_followup FROM review_comments;"
+            )
+            rows = cursor.fetchall()
+
+            before_counts: dict[str, int] = {}
+            after_counts: dict[str, int] = {}
+            transitions: dict[str, int] = {}
+            updates: list[tuple[str, int]] = []
+
+            for row in rows:
+                old_cat = str(row["category"])
+                before_counts[old_cat] = before_counts.get(old_cat, 0) + 1
+                new_cat_enum, _ = classify_comment(
+                    str(row["body"] or ""),
+                    has_diff_followup=bool(row["has_diff_followup"]),
+                    path=str(row["path"] or ""),
+                )
+                new_cat = new_cat_enum.value
+                after_counts[new_cat] = after_counts.get(new_cat, 0) + 1
+                if new_cat != old_cat:
+                    key = f"{old_cat} -> {new_cat}"
+                    transitions[key] = transitions.get(key, 0) + 1
+                    updates.append((new_cat, int(row["id"])))
+
+            if not dry_run and updates:
+                cursor.executemany(
+                    "UPDATE review_comments SET category = ? WHERE id = ?;",
+                    updates,
+                )
+                conn.commit()
+        finally:
+            conn.close()
+
+        if not dry_run and updates:
+            self.checkpoint()
+
+        return ReclassifySummary(
+            total_scanned=len(rows),
+            changed_count=len(updates),
+            dry_run=dry_run,
+            before_counts=dict(sorted(before_counts.items())),
+            after_counts=dict(sorted(after_counts.items())),
+            transitions=dict(sorted(transitions.items())),
+        )
 
 
 def _is_comment_text_match(local_body: str, gh_body: str) -> bool:

@@ -162,6 +162,24 @@ class Settings(BaseSettings):
         return value.expanduser()
 
 
+_CLOUD_SYNC_MARKERS = (
+    "dropbox",
+    "google drive",
+    "googledrive",
+    "onedrive",
+    "icloud",
+    "cloudstorage",
+)
+
+
+def is_cloud_synced_path(path: Path | None) -> bool:
+    """Return True if the path appears to reside inside a live cloud-synced directory."""
+    if path is None:
+        return False
+    raw = str(path.expanduser()).lower()
+    return any(marker in raw for marker in _CLOUD_SYNC_MARKERS)
+
+
 def load_repositories_config(config_path: Path) -> RepositoriesFile:
     """Load and validate the repository configuration file."""
     if not config_path.exists():

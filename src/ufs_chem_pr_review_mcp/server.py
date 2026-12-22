@@ -15,6 +15,7 @@ from mcp.types import ToolAnnotations
 from ufs_chem_pr_review_mcp.config import (
     RetrievalWeightsConfig,
     Settings,
+    is_cloud_synced_path,
     load_repositories_config,
 )
 from ufs_chem_pr_review_mcp.db.repository import ReviewDatabase
@@ -25,6 +26,10 @@ from ufs_chem_pr_review_mcp.ingest.client import (
     resolve_github_token,
 )
 from ufs_chem_pr_review_mcp.ingest.diff_tracker import normalize_fortran_continuations
+from ufs_chem_pr_review_mcp.ingest.stack_resolver import (
+    collect_submodule_ci_status,
+    format_submodule_ci_markdown,
+)
 from ufs_chem_pr_review_mcp.ingest.stack_resolver import (
     resolve_pr_stack as _resolve_pr_stack_impl,
 )
@@ -54,11 +59,13 @@ from ufs_chem_pr_review_mcp.models.local_review import (
     validate_model_name,
 )
 from ufs_chem_pr_review_mcp.models.mcp_tools import (
+    ChangedFileSummary,
     DatabaseUnavailableResponse,
     DomainFinding,
     GuidelineResourceInfo,
     PonytailFinding,
     ReviewContextResponse,
+    SubmoduleCiEntry,
 )
 from ufs_chem_pr_review_mcp.models.patch import (
     CodePatch,
@@ -194,6 +201,14 @@ def _build_context_response(
     db: ReviewDatabase | None,
     existing_pr_comments: list[ExistingPrComment] | None = None,
     retrieval_weights: RetrievalWeightsConfig | None = None,
+    *,
+    base_sha: str | None = None,
+    head_sha: str | None = None,
+    changed_files: list[ChangedFileSummary] | None = None,
+    include_diff: bool = True,
+    diff_output_path: str | None = None,
+    submodule_ci_entries: list[SubmoduleCiEntry] | None = None,
+    submodule_ci_markdown: str | None = None,
 ) -> ReviewContextResponse:
     """Analyze diff, run rules, and retrieve historical context."""
     file_diffs = _split_diff_by_file(diff_text)
@@ -254,19 +269,36 @@ def _build_context_response(
             "lines removable, and inline suggestions."
         )
 
+    latest_indexed_at: str | None = None
+    db_path_str: str | None = None
+    cloud_synced = False
+    if db is not None:
+        db_path_str = str(db.db_path)
+        cloud_synced = is_cloud_synced_path(db.db_path)
+        latest_indexed_at = db.get_latest_comment_timestamp(target_repo)
+
     return ReviewContextResponse(
         repo=target_repo,
         pr_number=pr_number,
+        base_sha=base_sha,
+        head_sha=head_sha,
         review_mode=review_mode,
         database_enabled=database_enabled,
+        db_path=db_path_str,
+        latest_indexed_at=latest_indexed_at,
+        is_cloud_synced=cloud_synced,
         touched_files=touched_files,
+        changed_files=changed_files or [],
         detected_languages=list(detected_languages),
         historical_matches=history,
         ponytail_findings=ponytail_findings,
         domain_findings=domain_findings,
         suggested_patches=suggested_patches,
-        diff_text=diff_text,
+        diff_text=diff_text if include_diff else None,
+        diff_output_path=diff_output_path,
         existing_pr_comments=existing_pr_comments or [],
+        submodule_ci_entries=submodule_ci_entries or [],
+        submodule_ci_markdown=submodule_ci_markdown,
         critical_summary_prompt=prompt,
     )
 
@@ -530,6 +562,9 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         review_mode: str = "summary_and_inline",
         include_ponytail_audit: bool = True,
         max_context_comments: int = 15,
+        include_diff: bool = True,
+        diff_output_path: str | None = None,
+        include_submodule_ci: bool = False,
     ) -> str:
         if pr_url:
             try:
@@ -553,6 +588,11 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
 
         token = resolve_github_token(settings.github_token)
         client = GitHubClient(token=token)
+        base_sha: str | None = None
+        head_sha: str | None = None
+        changed_files: list[ChangedFileSummary] = []
+        submodule_ci_entries: list[SubmoduleCiEntry] = []
+        submodule_ci_markdown: str | None = None
         try:
             diff_text = client.get_pr_diff(target_repo, target_pr)
             pr_comments = client.get_pr_comments(target_repo, target_pr)
@@ -560,12 +600,53 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             pending_comments = client.get_pending_review_comments(
                 target_repo, target_pr
             )
+            try:
+                pr_meta = client.get_pull_request(target_repo, target_pr)
+                base_obj = pr_meta.get("base")
+                head_obj = pr_meta.get("head")
+                if isinstance(base_obj, dict) and isinstance(base_obj.get("sha"), str):
+                    base_sha = base_obj["sha"]
+                if isinstance(head_obj, dict) and isinstance(head_obj.get("sha"), str):
+                    head_sha = head_obj["sha"]
+            except Exception:
+                pass
+            pr_files: list[dict[str, Any]] = []
+            try:
+                raw_files = client.get_pr_files(target_repo, target_pr)
+                if isinstance(raw_files, list):
+                    pr_files = raw_files
+                    changed_files = [
+                        ChangedFileSummary(
+                            path=str(f.get("filename", "")),
+                            status=str(f.get("status", "modified")),
+                            additions=int(f.get("additions", 0)),
+                            deletions=int(f.get("deletions", 0)),
+                        )
+                        for f in pr_files
+                        if f.get("filename")
+                    ]
+            except Exception:
+                pass
+            if include_submodule_ci and head_sha:
+                submodule_ci_entries = collect_submodule_ci_status(
+                    client, target_repo, head_sha, pr_files
+                )
+                submodule_ci_markdown = format_submodule_ci_markdown(
+                    submodule_ci_entries
+                )
         except GitHubApiError as e:
             return json.dumps(
                 {"error": str(e), "message": "Failed to fetch PR diff from GitHub."}
             )
         finally:
             client.close()
+
+        written_diff_path: str | None = None
+        if diff_output_path:
+            out_p = Path(diff_output_path).expanduser()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(diff_text, encoding="utf-8")
+            written_diff_path = str(out_p.resolve())
 
         existing_comments = _parse_existing_comments(
             pr_comments=pr_comments,
@@ -583,6 +664,13 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
             db=db,
             existing_pr_comments=existing_comments,
             retrieval_weights=weights_loader.get_weights(),
+            base_sha=base_sha,
+            head_sha=head_sha,
+            changed_files=changed_files,
+            include_diff=include_diff,
+            diff_output_path=written_diff_path,
+            submodule_ci_entries=submodule_ci_entries,
+            submodule_ci_markdown=submodule_ci_markdown,
         )
         return _format_context_response(ctx, output_format)
 
@@ -622,6 +710,10 @@ def create_mcp_server(db_path: Path | None = None) -> FastMCP:
         if db is None:
             return _db_unavailable_json("get_repo_review_stats")
         stats = db.get_repo_stats(repo)
+        stats["database_enabled"] = True
+        stats["db_path"] = str(db.db_path)
+        stats["is_cloud_synced"] = is_cloud_synced_path(db.db_path)
+        stats["latest_indexed_at"] = db.get_latest_comment_timestamp(repo)
         return json.dumps(stats, indent=2)
 
     # 5. format_review_output

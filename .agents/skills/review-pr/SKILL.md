@@ -39,7 +39,7 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
 
 ### Phase 0: Freshness Verification & Target-Repo-Only Incremental Sync (Optional External DB)
 1. Parse the PR URL into `owner/repo` and `pr_number`.
-2. Check whether an external review database is configured via `UFS_PR_REVIEW_DB_PATH`:
+2. Check whether an external review database is configured via the MCP server (`get_repo_review_stats` or `evaluate_pr` returns `database_enabled`, `db_path`, `latest_indexed_at`, and `is_cloud_synced`, avoiding shell-vs-MCP env var mismatches). Alternatively, when checking from the shell directly:
    ```bash
    if [ -n "${UFS_PR_REVIEW_DB_PATH:-}" ] && [ -f "${UFS_PR_REVIEW_DB_PATH}" ]; then
      echo "DB_AVAILABLE:${UFS_PR_REVIEW_DB_PATH}"
@@ -86,9 +86,11 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
 
 ### Phase 2: Ingestion, Live/Pending Comment Pulling & CI Checks Verification
 Call the MCP tool `evaluate_pr` on the `ufs-chem-pr-review` MCP server (via `call_mcp_tool` or directly):
-- Arguments: `pr_url="<pr_url>"`, `output_format="json"`, `review_mode="summary_and_inline"`.
+- Arguments: `pr_url="<pr_url>"`, `output_format="json"`, `review_mode="summary_and_inline"`, plus optional efficiency flags:
+  - `include_diff=False` and `diff_output_path="<scratch>/pr.diff"` for large PRs so raw diff text is written directly to scratch without bloating tool output.
+  - `include_submodule_ci=True` to recursively check CI status for any updated git submodule pointers (returns `submodule_ci_entries` and ready-to-paste `submodule_ci_markdown`).
 - Under the hood, the MCP server automatically:
-  1. Retrieves the live PR unified diff and changed files from GitHub.
+  1. Retrieves the live PR unified diff, `base_sha`, `head_sha`, and structured `changed_files` metadata from GitHub.
   2. Ingests all submitted inline review comments (`/pulls/{pr}/comments`).
   3. Ingests conversation thread and issue discussions (`/issues/{pr}/comments`).
   4. Ingests unsubmitted pending review draft comments (`/pulls/{pr}/reviews` -> `state == "PENDING"`).
@@ -161,17 +163,15 @@ For in-depth analysis beyond the PR diff hunks (e.g., verifying whole-file conte
      mkdir -p scratch/reviews/<repo>-pr-<pr_number>
      ```
 
-2. **PR Checkout via `gh pr checkout`**:
-   - Always try to use `gh pr checkout` to check out the PR branch locally:
+2. **PR Checkout in Scratch Space (Reliable for Shallow Clones & Fork PRs)**:
+   - Prefer `git fetch origin pull/<pr_number>/head:pr-<pr_number> && git checkout pr-<pr_number>` (works reliably with `--depth` shallow clones and external contributor forks without failing on remote branch tracking), or full-clone `gh pr checkout --detach`:
      ```bash
      cd scratch/reviews/<repo>-pr-<pr_number>
-     # Clone repository if not already present in scratch space:
-     gh repo clone <owner>/<repo> .
-     # Check out the PR branch:
-     gh pr checkout <pr_number>
+     gh repo clone <owner>/<repo> . -- --depth=50
+     git fetch origin pull/<pr_number>/head:pr-<pr_number> && git checkout pr-<pr_number>
      ```
-   - **Why `gh pr checkout`**:
-     - Automatically configures branch tracking for the PR branch.
+   - **Why `pull/<pr_number>/head`**:
+     - Avoids `fatal: cannot set up tracking information` errors when cloning with `--depth`.
      - Transparently handles PRs originating from external contributor forks.
      - Ensures the local working tree exactly matches the PR's latest head commit.
    - If working within an existing local clone of the target repository:

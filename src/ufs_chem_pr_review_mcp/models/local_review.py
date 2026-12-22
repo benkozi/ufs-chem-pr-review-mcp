@@ -325,6 +325,13 @@ def parse_review_markdown_findings(
             else None
         )
 
+        tag_match = re.search(
+            r"^\s*-\s*\*\*Tag\*\*:\s*`?\[?([^\]`\n|]+)\]?`?",
+            content,
+            flags=re.MULTILINE | re.IGNORECASE,
+        )
+        extracted_tag = tag_match.group(1).strip() if tag_match else None
+
         cleaned_content = re.sub(
             r"^\s*-\s*\*\*Summary\*\*:\s*.+?(?=\n\s*(?:-\s*\*\*|\*\*|```|\n)|\Z)\n?",
             "",
@@ -344,7 +351,9 @@ def parse_review_markdown_findings(
         )
         suggested_change = sugg_match.group(2) if sugg_match else None
 
-        category = _infer_finding_category(title, cleaned_content)
+        category = _infer_finding_category(
+            title, cleaned_content, tag=extracted_tag, path=path
+        )
         lang = detect_language(path)
 
         body = f"**[{severity.value} - {severity.label}] {title.strip()}**\n\n{cleaned_content}"
@@ -1086,9 +1095,41 @@ def build_pending_review_payload(
     )
 
 
-def _infer_finding_category(title: str, content: str) -> ReviewCategory:
-    """Infer ReviewCategory from finding title and text content."""
+def _infer_finding_category(
+    title: str,
+    content: str,
+    *,
+    tag: str | None = None,
+    path: str | None = None,
+) -> ReviewCategory:
+    """Infer ReviewCategory from explicit Tag metadata, structured header, or fallback keywords."""
+    from ufs_chem_pr_review_mcp.ingest.classifier import (
+        _classify_structured_header,
+        classify_tag,
+    )
+
+    tag_cat = classify_tag(tag)
+    if tag_cat is not None:
+        return tag_cat
+
+    header_cat = _classify_structured_header(content)
+    if header_cat is not None:
+        return header_cat
+
     combined = f"{title} {content}".lower()
+    suffix = Path(path).suffix.lower() if path else ""
+    non_physics_file = suffix in {
+        ".py",
+        ".md",
+        ".markdown",
+        ".yml",
+        ".yaml",
+        ".json",
+        ".cmake",
+        ".sh",
+        ".bash",
+    }
+
     if any(
         k in combined
         for k in [
@@ -1097,10 +1138,9 @@ def _infer_finding_category(title: str, content: str) -> ReviewCategory:
             "mixing ratio",
             "reaction",
             "photolysis",
-            "emission",
             "physics",
         ]
-    ):
+    ) or (not non_physics_file and "emission" in combined):
         return ReviewCategory.CHEMISTRY_PHYSICS
     if any(
         k in combined

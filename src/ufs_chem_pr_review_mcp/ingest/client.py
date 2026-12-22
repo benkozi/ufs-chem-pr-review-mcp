@@ -408,6 +408,30 @@ class GitHubClient:
         resp = self._get(url)
         return dict(resp.json())
 
+    def get_commit_check_runs(self, repo: str, commit_sha: str) -> list[dict[str, Any]]:
+        """Fetch GitHub Actions check runs for a commit SHA."""
+        url = f"{self.base_url}/repos/{repo}/commits/{commit_sha}/check-runs"
+        resp = self._get(url, params={"per_page": 100})
+        data = dict(resp.json())
+        runs = data.get("check_runs")
+        return list(runs) if isinstance(runs, list) else []
+
+    def get_commit_workflow_runs(
+        self, repo: str, commit_sha: str
+    ) -> list[dict[str, Any]]:
+        """Fetch GitHub Actions workflow runs for a commit SHA."""
+        url = f"{self.base_url}/repos/{repo}/actions/runs"
+        resp = self._get(url, params={"head_sha": commit_sha, "per_page": 100})
+        data = dict(resp.json())
+        runs = data.get("workflow_runs")
+        return list(runs) if isinstance(runs, list) else []
+
+    def get_commit_status(self, repo: str, commit_sha: str) -> dict[str, Any]:
+        """Fetch legacy combined commit status for a commit SHA."""
+        url = f"{self.base_url}/repos/{repo}/commits/{commit_sha}/status"
+        resp = self._get(url)
+        return dict(resp.json())
+
     def get_authenticated_user(self) -> dict[str, Any]:
         """Fetch profile metadata for the currently authenticated GitHub user."""
         url = f"{self.base_url}/user"

@@ -115,6 +115,20 @@ Restart your MCP client, confirm `ufs-chem-pr-review` is connected, and try:
 
 Then follow [**`docs/my-first-mcp-enabled-pr-review.md`**](docs/my-first-mcp-enabled-pr-review.md) to run and stage your first PR review.
 
+### 5. Offline Database Reclassification (`--reclassify`)
+
+To re-run category classification across an existing SQLite review database without making any GitHub API calls (for example after upgrading classifier rules):
+
+```bash
+# Preview before/after transitions without modifying the database
+uv run ufs-chem-pr-review-sync --reclassify --dry-run --db /path/to/ufs_chem_reviews.sqlite3
+
+# Apply to a local (non-cloud-synced) copy
+uv run ufs-chem-pr-review-sync --reclassify --db /tmp/ufs_chem_reviews.sqlite3
+```
+
+`--reclassify` refuses to mutate a live cloud-synced SQLite file (Dropbox, Google Drive, OneDrive) in place unless `--allow-cloud-write` is explicitly passed.
+
 ---
 
 ## Acknowledgements
