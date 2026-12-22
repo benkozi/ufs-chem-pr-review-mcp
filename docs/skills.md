@@ -25,10 +25,12 @@ Conducts an autonomous, multi-lens code review of a GitHub Pull Request (or a fu
 - Synthesizes Ponytail over-engineering metrics, NOAA OMD (`NOAA-EMC/omd-skills`) coding standards, and atmospheric chemistry physics rules.
 - Generates 1-click GitHub ````suggestion ```` blocks, unified diff patches, and recursive updated-submodule CI status tables.
 - Supports **`--recursive`** (and `--max-depth` / `--manifest`) for two-pass, full-stack submodule PR reviews organized into flat depth-prefixed subfolders for batch staging/submission with `ufs-chem-pr-review-post`.
+- Supports **`--loop`** (opt-in, **off by default**; with `--max-loops` default `3` / max `5`, and `--loop-min-severity` default `P2`) for iterative fresh-eyes multi-pass subagent reviews until convergence, writing `loop_ledger.json` alongside a single final set of review artifacts (`review.md`, `review_payload.json`, `review_payload_body.md`).
 - Supports optional local scratch-space checkouts via `gh pr checkout` (including dependent applications) for whole-codebase call-site and coupling analysis.
 
 **Example prompts**:
 - *"Review https://github.com/ufs-community/CATChem/pull/123 into reviews/pr-123.md"*
+- *"Review https://github.com/ufs-community/CATChem/pull/123 --loop into reviews/pr-123/"*
 - *"Review https://github.com/ufs-community/ufs-weather-model/pull/3472 --recursive into reviews/ufs-weather-model-3472/"*
 
 ---

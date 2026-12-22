@@ -1,6 +1,6 @@
 # Advanced MCP Review Workflows
 
-This guide covers power-user and code-manager workflows in `ufs-chem-pr-review-mcp`: recursive multi-repository submodule stack reviews (`--recursive`), automated batch staging and submission (`ufs-chem-pr-review-post`), external historical review databases (`UFS_PR_REVIEW_DB_PATH`), local scratch-space cross-component checkouts, and follow-up verification skills.
+This guide covers power-user and code-manager workflows in `ufs-chem-pr-review-mcp`: recursive multi-repository submodule stack reviews (`--recursive`), iterative fresh-eyes convergence reviews (`--loop`), automated batch staging and submission (`ufs-chem-pr-review-post`), external historical review databases (`UFS_PR_REVIEW_DB_PATH`), local scratch-space cross-component checkouts, and follow-up verification skills.
 
 *(New to the server? Start with [**`docs/my-first-mcp-enabled-pr-review.md`**](my-first-mcp-enabled-pr-review.md).)*
 
@@ -136,7 +136,28 @@ See [**`docs/review-database.md`**](review-database.md) for the complete guide t
 
 ---
 
-## 4. Deep-Dive Local Checkouts & Follow-Up Skills
+## 4. Iterative Fresh-Eyes Convergence Reviews (`--loop`)
+
+Iterative Loop Mode is **off by default** and runs only when explicitly requested via `--loop`. It spawns fresh-context subagents for Passes $2 \dots N$ using the pinned `base_sha..head_sha` diff and the prior pass's findings ledger (`loop_ledger.json`) until convergence or `--max-loops`, then generates **only one final set of review artifacts** (`review.md`, `review_payload.json`, `review_payload_body.md`) plus `loop_ledger.json`.
+
+### Options
+- `--loop`: Enable iterative multi-pass review until convergence (off by default).
+- `--max-loops <N>`: Maximum total passes (default `3`, hard cap `5`; default `2` when combined with `--recursive`).
+- `--loop-min-severity <LEVEL>`: Minimum severity (`P0`, `P1`, `P2`, or `P3`; default `P2`) of net-new verified findings required to continue looping. A pass with 0 net-new qualifying findings triggers early convergence.
+
+### How It Works
+1. **Shared Setup Once (Phases 0–3)**: Pins `base_sha..head_sha`, fetches `evaluate_pr`, CI/submodule status, and existing comments once so no pass suffers SHA drift or duplicate GitHub API churn.
+2. **Fresh-Eyes Subagent Passes (`2..N`)**: Each subagent receives the pinned diff (or local scratch checkout) and `loop_ledger.json` from Pass $k - 1$ with a rotated focus lens and an anti-nit-creep gate. Subagents can both add net-new verified findings and challenge earlier findings as `FALSE_POSITIVE` or `REFINEMENT` (independently verified by the orchestrator before updating `loop_ledger.json`).
+3. **Single Final Artifact Set (Phases 5–8 Once)**: After convergence (or `--max-loops`), the orchestrator writes one `review.md` and calls `record_review_comments` once, producing one `review_payload.json`, one `review_payload_body.md`, and one DB ingestion pass alongside `loop_ledger.json` (which `ufs-chem-pr-review-post` ignores).
+
+### Example Prompts
+- *"Review https://github.com/ufs-community/CATChem/pull/123 --loop into `reviews/pr-123/`"*
+- *"Review https://github.com/ufs-community/CATChem/pull/123 --loop --max-loops 4 --loop-min-severity P1 into `reviews/pr-123/`"*
+- *"Review https://github.com/ufs-community/ufs-weather-model/pull/3472 --recursive --loop --max-loops 2 into `reviews/ufs-weather-model-3472/`"*
+
+---
+
+## 5. Deep-Dive Local Checkouts & Follow-Up Skills
 
 - **Local Scratch-Space Checkouts (`gh pr checkout`)**: For complex cross-module or NUOPC/CCPP coupling changes, ask `review-pr` to check out the PR (and dependent applications like `CATChem`, `CECE`, `HELM`, or `ufs-weather-model`) into an isolated scratch directory to audit whole-codebase call sites, Fortran `intent` contracts, and namelist schemas, and validate unified patches with `git apply --check`.
 - **Reviewer Follow-Up & Thread Verification**:

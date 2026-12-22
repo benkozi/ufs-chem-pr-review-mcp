@@ -15,7 +15,7 @@ This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.ag
 
 | Skill | Purpose |
 | :--- | :--- |
-| **`review-pr`** | Autonomous multi-lens GitHub PR review (single PR or `--recursive` submodule stack), generating `review_payload.json` + `review_payload_body.md`. |
+| **`review-pr`** | Autonomous multi-lens GitHub PR review (single PR, `--recursive` submodule stack, or opt-in `--loop` iterative convergence mode), generating `review_payload.json` + `review_payload_body.md`. |
 | **`respond-to-reviewer`** | Draft succinct, commit-linked replies to a specific reviewer's PR comments. |
 | **`verify-pr-responses`** | Audit resolved/unresolved PR review threads against the latest `head` commit (`RESOLVE`, `FOLLOW-UP`, `REOPEN`, `VERIFIED-RESOLVED`). |
 | **`create-review-db`** | Explicitly bootstrap a new external SQLite historical review database from scratch (`--create-db`). |
@@ -27,7 +27,7 @@ This repository ships agent-agnostic workspace skills in [`.agents/skills/`](.ag
 ## Guides & Documentation
 
 - [**My First MCP-Enabled PR Review (`docs/my-first-mcp-enabled-pr-review.md`)**](docs/my-first-mcp-enabled-pr-review.md) — Step-by-step walkthrough for running your first review, curating findings before posting, staging a pending review with `gh api`, and avoiding common GitHub gotchas.
-- [**Advanced MCP Review Workflows (`docs/advanced-mcp-review.md`)**](docs/advanced-mcp-review.md) — Recursive submodule stack reviews (`--recursive`), automated batch staging & submission (`ufs-chem-pr-review-post`), and local cross-component checkouts.
+- [**Advanced MCP Review Workflows (`docs/advanced-mcp-review.md`)**](docs/advanced-mcp-review.md) — Recursive submodule stack reviews (`--recursive`), iterative fresh-eyes convergence reviews (`--loop`), automated batch staging & submission (`ufs-chem-pr-review-post`), and local cross-component checkouts.
 - [**Historical Review Database Guide (`docs/review-database.md`)**](docs/review-database.md) — Creating and incrementally updating the external SQLite database (`UFS_PR_REVIEW_DB_PATH` / `ufs-chem-pr-review-sync`), opt-in repository groups (`--group ufs-weather-model`), rate-limit controls, and live-reloaded retrieval weights.
 - [**Supported Agent Skills (`docs/skills.md`)**](docs/skills.md) — Full reference for all workspace skills in `.agents/skills/`.
 - [**MCP Server Capabilities (`docs/mcp-server-capabilities.md`)**](docs/mcp-server-capabilities.md) — Full reference for MCP tools, resources, prompts, CLI entrypoints, and `UFS_PR_REVIEW_*` environment variables.

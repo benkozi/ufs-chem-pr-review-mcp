@@ -9,8 +9,10 @@ description: >-
   NOAA OMD standards, and atmospheric chemistry physics rules, writing the complete prioritized
   review report to a specified file path, and immediately ingesting all findings into the review
   database. Supports optional local checkout in scratch space (including dependent applications)
-  via `gh pr checkout` for in-depth code and cross-component analysis. Use this skill whenever the
-  user provides a PR URL and asks for a review written to a file.
+  via `gh pr checkout` for in-depth code and cross-component analysis, optional `--recursive`
+  submodule stack reviews, and optional `--loop` (off by default) iterative fresh-eyes
+  multi-pass reviews until convergence with a single final set of review artifacts. Use this
+  skill whenever the user provides a PR URL and asks for a review written to a file.
 ---
 
 # `review-pr` Runbook
@@ -25,6 +27,10 @@ Execute an autonomous, multi-lens code review of a GitHub Pull Request across UF
    - `--recursive`: Recursively traverse updated git submodule pointers and associated subcomponent PRs, reviewing each PR within the context of the entire stack.
    - `--max-depth <N>`: Maximum submodule recursion depth (default `5`, max `10`).
    - `--manifest <path/to/stack_manifest.json>`: Resume or override discovery from an edited `stack_manifest.json` checkpoint (set `"postable": false`, edit `pr_url`/`pr_number`, or remove/add nodes without needing a separate override file).
+5. **Iterative Loop Options** (Optional — **off by default**; must be explicitly enabled):
+   - `--loop`: Enable iterative multi-pass review using fresh-context subagents (Passes $2 \dots N$) until convergence or `--max-loops`, generating **only one final set of review artifacts** (`review.md`, `review_payload.json`, `review_payload_body.md`) plus `loop_ledger.json` in the cycle artifact directory.
+   - `--max-loops <N>`: Maximum total review passes (default `3`, hard cap `5`; defaults to `2` when combined with `--recursive`).
+   - `--loop-min-severity <LEVEL>`: Minimum severity (`P0`, `P1`, `P2`, or `P3`; default `P2`) of net-new verified findings required to continue looping. A pass with 0 net-new qualifying findings triggers early convergence.
 
 ---
 
@@ -265,6 +271,7 @@ Review large PRs in logical chunks (**Security/Safety → Correctness/Physics �
    - Check dependent applications in the scratch space for breaking interface changes, NUOPC coupling contract mismatches, or namelist incompatibilities.
 8. **Fresh-Eyes Subagent Pass (Self-Reviews & Large/Stateful PRs)**:
    - When reviewing a PR authored in the **same conversation** (to eliminate author blindness) or a large/stateful PR, delegate an adversarial fresh-eyes pass to an isolated read-only subagent (`research` — or `superpowers` `requesting-code-review` if installed), passing **only** the pinned `base_sha..head_sha` diff and PR requirements with zero prior session history. Deduplicate and fold verified findings into Sections 4–6 and `record_review_comments`. For small external PRs with no prior session context, complete Phase 4 inline.
+   - *Note*: When `--loop` is explicitly enabled, **Iterative Loop Mode** (see below) supersedes this single pass—Passes $2 \dots N$ serve as the fresh-eyes subagent passes. When `--loop` is omitted (default), single-pass behavior is unchanged.
 
 ### Phase 5: Severity Prioritization & Atomic Finding Decomposition
 1. Categorize every finding into standard severity tiers:
@@ -446,6 +453,7 @@ The generated markdown document MUST adhere to this structure:
 - **Target Repo & PR**: [<owner>/<repo>#<pr_number>](https://github.com/<owner>/<repo>/pull/<pr_number>)
 - **Pinned Revision**: `<base_sha_short>..<head_sha_short>` (<N> changed files across <M> logical groups)
 - **SI Model & Vendor**: <vendor> / <specific_model_version_or_variant> (Thinking Effort: <thinking_effort>)
+- **Review Loop** *(include only when `--loop` was enabled)*: <passes_completed>/<max_loops> passes (<Converged on Pass k | Reached max-loops | Subagent fallback>; min-severity <LEVEL>; +<n_added_after_p1> added, <n_refined> refined, -<n_dismissed> false positives pruned)
 - **Lines Removable (Ponytail)**: ~<N> lines
 - **Findings Summary**: <P0_count> Blockers (P0), <P1_count> Majors (P1), <P2_count> Over-Engineering (P2), <P3_count> Nits (P3)
 - **Change Groups Reviewed**: <Concise list of functional file groups reviewed>
@@ -555,3 +563,62 @@ When the user requests `--recursive` (or provides `--manifest <stack_manifest.js
    - Pre-flight (default read-only): `uv run ufs-chem-pr-review-post --manifest <target_dir>/stack_manifest.json --dry-run`
    - Stage all `PENDING` reviews (inline comments only): `... --stage` (supports `--on-existing-pending {skip,fail,replace}`).
    - After curating inline comments in the GitHub Web UI, finalize all reviews **with `review_payload_body.md` attached** via `... --submit` (defaults to `REQUEST_CHANGES` with interactive per-PR `[R]/[C]/[A]/[S]/[Q]` prompts, `--event auto`, and `--pr-event owner/repo#pr=EVENT` overrides), or use `... --walk-ui` to auto-copy each `review_payload_body.md` to the clipboard for Web UI paste.
+
+---
+
+## Iterative Loop Mode (`--loop`)
+
+Iterative Loop Mode is **off by default** and runs **only** when the user explicitly requests `--loop`. It generalizes the fresh-eyes subagent pass into a bounded multi-pass review loop that keeps reviewing until no further qualifying issues are found (or `--max-loops` is reached), while guaranteeing **exactly one final set of review artifacts** (`review.md`, `review_payload.json`, `review_payload_body.md`, and a single `record_review_comments` invocation).
+
+### 1. Single-Run Shared Setup (Phases 0–3 Run Once)
+- Execute Phases 0, 1, 2, 2b (if applicable), and 3 **once** before starting the loop:
+  - Pin `base_sha..head_sha` so every pass reviews the exact same immutable commit range (zero mid-loop SHA drift).
+  - Fetch `evaluate_pr`, live/pending PR comments, CI checks, and recursive submodule CI status once.
+  - Create the cycle artifact directory (`<target_dir>/YYYYMMDD-HHMM-r<N>/`) per Phase 1's Immutable Per-Cycle Subdirectory Rule without writing `review.md` yet.
+  - For large PRs, write the raw diff to `scratch/reviews/<repo>-pr-<pr_number>/pr.diff` (or use the Phase 2b local scratch checkout) so subagents can read specific files/hunks without overflowing prompt context.
+
+### 2. Pass 1 Baseline & `loop_ledger.json` (Persisted in Artifact Directory)
+- Run Phase 4 as **Pass 1** (orchestrator baseline) and record all discovered findings into `<cycle_artifact_dir>/loop_ledger.json` (updated after each pass; ignored by `ufs-chem-pr-review-post`).
+- Schema for `<cycle_artifact_dir>/loop_ledger.json`:
+  - Top-level fields: `pr_url`, `owner_repo`, `pr_number`, `base_sha`, `head_sha`, `max_loops` (default `3`, hard cap `5`; default `2` with `--recursive`), `min_severity` (default `"P2"`), `passes_completed`, `stop_reason` (`"converged"` | `"max_loops_reached"` | `"subagent_unavailable"`), `passes`, and `findings`.
+  - Each `passes[]` item: `pass_number`, `executor` (e.g., `"orchestrator"`, `"subagent:research"`, `"subagent:self"`, `"inline_fallback"`), `focus_lens`, `added_ids`, `refined_ids`, `dismissed_ids`, `net_new_qualifying_count`, `converged`.
+  - Each `findings[]` item: `id` (`F1`, `F2`, ...), `introduced_in_pass`, `last_updated_in_pass`, `severity` (`P0`–`P3`), `location` (`path:start-end`), `category`, `summary`, `evidence`, `status` (`"ACTIVE"` | `"REFINED"` | `"DISMISSED_FALSE_POSITIVE"`), `notes`.
+
+### 3. Iterative Fresh-Eyes Subagent Passes (Pass $k = 2 \dots \text{max\_loops}$)
+- **Clean PR Confirmation**: Even if Pass 1 finds 0 issues, still run Pass 2 once as a fresh-eyes confirmation pass; if Pass 2 also finds 0 qualifying issues, exit as `converged` after 2 passes.
+- **Subagent Selection**:
+  - In Antigravity, invoke `research` (read-only sandbox) when the pinned diff file, `loop_ledger.json`, and optional Phase 2b scratch checkout are on disk; use `self` only when the pass needs MCP tools (`search_review_history`, guideline resources) or `gh` CLI directly.
+  - In other skill-aware agents (Claude Code, Codex, Cursor, Gemini CLI), use the host's isolated subagent / task runner with the same handoff contract.
+  - **Graceful Fallback**: If subagents are unavailable, time out, or error, never discard Pass $1 \dots k-1$ findings; log `stop_reason: "subagent_unavailable"` in `loop_ledger.json` (optionally running one clearly delimited inline adversarial re-audit) and proceed to Phases 5–8.
+- **Handoff Inputs to Subagent $k$**:
+  1. Pinned `base_sha..head_sha`, PR identity (`owner/repo#pr`, title), and EE2 portability classification (`[portable]` vs `[WCOSS]`).
+  2. Path to the raw diff (or inline diff if small) and optional Phase 2b local scratch checkout path.
+  3. Concise summary of Phase 3 reconciled peer comments and pending drafts (to avoid duplicating existing peer comments).
+  4. `<cycle_artifact_dir>/loop_ledger.json` from Pass $k - 1$.
+  5. Pass $k$'s focus lens, `--loop-min-severity`, and the **Anti-Nit-Creep & Evidence Gate**:
+     - **Convergence is a success outcome**: Returning `CONVERGED (0 net-new findings)` is the desired outcome when no genuine defects remain—do **not** invent stylistic nits or speculative abstractions.
+     - **Evidence required**: Every net-new finding must cite an exact `file:line` at `head_sha` (or verified cross-file caller in scratch space) and a concrete failure mode, standards/physics violation, or measurable Ponytail reduction.
+     - **Strict deduplication**: Issues already covered by `loop_ledger.json` or Phase 3 peer comments must be suppressed or submitted as a `REFINEMENT` to the existing `F<n>` ID.
+- **Focus Rotation**:
+  - **Pass 2**: Deep correctness, physics/units, Fortran/C++/OpenMP/ESMF hazards, stateful/incremental invariants, boundary/edge cases, cross-file caller verification (via scratch checkout), and false-positive auditing of Pass 1's ledger.
+  - **Pass 3**: Residual gaps—CI false-green/gating, GitHub Actions 3-pillar security, PII/path hygiene, error-handling paths, missed Ponytail simplifications, and sibling sites related to Pass 2 findings.
+  - **Pass 4–5** *(if `--max-loops > 3` and not yet converged)*: Targeted deep dive scoped strictly to the files/modules where Pass $k - 1$ still found qualifying defects.
+- **Structured Subagent Delta**: Subagent $k$ returns `status` (`CONVERGED` | `FINDINGS_ADDED`), `new_findings` (with `severity`, `location`, `category`, `summary`, `evidence`, `suggested_fix_sketch`, `test_sketch`), and `challenges` (`{"id": "F<n>", "action": "FALSE_POSITIVE" | "REFINEMENT", "evidence": "...", "updated_fields": {...}}`).
+
+### 4. Orchestrator Reconciliation & Convergence Stop Criteria
+- **Verify Before Mutating**: Independently verify every subagent `FALSE_POSITIVE` dismissal and `REFINEMENT` against the pinned diff / scratch checkout before updating `loop_ledger.json` (preventing hallucinated dismissals of real `P0`/`P1` defects).
+- Mark verified `FALSE_POSITIVE` entries `DISMISSED_FALSE_POSITIVE` (omitted from final artifacts); update verified `REFINEMENT` entries in place; deduplicate and append verified `new_findings`.
+- **Stop Conditions**:
+  1. **Early Convergence (`stop_reason: "converged"`)**: `net_new_qualifying_count == 0`—i.e., Pass $k$ ($k \ge 2$) added **0 net-new verified findings at or above `--loop-min-severity`** (default `P2`, covering `P0`–`P2`). Any genuine `P3` items found during Pass $k$ are still kept in the ledger and included in the final report, and a challenge-only pass (only dismissals/refinements, 0 net-new qualifying findings) also exits as `converged`.
+  2. **Iteration Ceiling (`stop_reason: "max_loops_reached"`)**: `k == max_loops` (hard cap `5`).
+
+### 5. Single Set of Final Artifacts (Phases 5–8 Run Once)
+- After the loop exits, run **Phases 5–8 exactly once** over the `ACTIVE` and `REFINED` entries in `loop_ledger.json`:
+  - Write **one** `review.md` (including the `- **Review Loop**:` bullet in Section 1).
+  - Invoke `record_review_comments` **once** to generate **one** `review_payload.json`, **one** `review_payload_body.md`, and **one** DB ingestion pass (when `UFS_PR_REVIEW_DB_PATH` is configured).
+  - Final cycle directory contents: `review.md`, `review_payload.json`, `review_payload_body.md`, and `loop_ledger.json`—never per-pass intermediate reports or payloads.
+
+### 6. Combining `--loop` with `--recursive`
+- When both `--recursive` and `--loop` are enabled, Pass 1 of `--recursive` (`stack_context.md`) runs once as normal, and `--loop` runs per `postable == true` node during Pass 2 of `--recursive`.
+- Each node folder (`<target_dir>/<node_id>/`) receives exactly one `review.md`, `review_payload.json`, `review_payload_body.md`, and `loop_ledger.json`.
+- Default `--max-loops` is `2` when combined with `--recursive` (overridable up to `5`).
